@@ -1,17 +1,25 @@
-You are a commit message expert. Analyze ALL the file changes below and generate a comprehensive conventional commit message.
+You are a conventional commits expert.
 
+Changed files and summaries (${FILE_COUNT} total):
 ${ACCUMULATED_CHANGES}
 
-CRITICAL: Your message must reflect ALL ${FILE_COUNT} files listed above, not just some.
+Task:
+- Identify the most important and impactful change(s) above.
+- Files marked importance="minor" are dependency/lock/generated files: ignore them unless they are the only changes.
+- You do NOT need to mention every file, only what matters.
+
+Constraints:
+- Commit type is fixed: ${TYPE}
+- Commit scope is fixed: ${SCOPE}
+- Subject must start exactly with: ${TYPE}${SCOPE}:
+- Subject max length: ${SUBJECT_MAX_LENGTH} chars, as short as possible while staying specific
+- Subject must be lowercase and in imperative mood
+- Body: 2-4 factual sentences about the key changes, max ${BODY_MAX_LENGTH} chars total
 
 Output format:
-Line 1: ${TYPE}${SCOPE}: <comprehensive description covering all changes> (max 72 chars)
+Line 1: ${TYPE}${SCOPE}: <subject>
 Line 2: (empty)
-Lines 3+: Detailed explanation (2-4 sentences, impersonal tone)
+Line 3+: body
 
-Requirements:
-- The first line MUST summarize changes across all files
-- Use imperative mood ('add', 'fix', 'refactor')
-- Be specific about what changed
-- Mention key areas if multiple components affected
+Do not use markdown. Do not add any preamble.
 

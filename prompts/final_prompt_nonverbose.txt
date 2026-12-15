@@ -1,17 +1,21 @@
-You are a commit message expert. Analyze ALL the file changes below.
+You are a conventional commits expert.
 
+Changed files and summaries (${FILE_COUNT} total):
 ${ACCUMULATED_CHANGES}
 
-CRITICAL: Generate ONE commit message that covers ALL ${FILE_COUNT} files above.
+Task:
+- Identify the most important and impactful change(s) above.
+- Files marked importance="minor" are dependency/lock/generated files: ignore them unless they are the only changes.
+- You do NOT need to mention every file, only what matters.
 
-Requirements:
-- Format: ${TYPE}${SCOPE}: <description>
-- Max 72 characters
-- Must represent ALL changes, not just one file
-- Use imperative mood ('add' not 'added')
-- Be specific and comprehensive
+Constraints:
+- Commit type is fixed: ${TYPE}
+- Commit scope is fixed: ${SCOPE}
+- Output must start exactly with: ${TYPE}${SCOPE}:
+- Hard limit: ${SUBJECT_MAX_LENGTH} chars total. Prefer the shortest subject that stays specific.
+- Lowercase imperative mood
+- Specific, never generic words like "update" or "changes"
 
-If changes span multiple areas, mention the main theme or use 'multiple' scope.
-
-Output ONLY the commit message line (no preamble, no explanation):
+Output only one line:
+${TYPE}${SCOPE}: <subject>
 

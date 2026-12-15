@@ -2,84 +2,123 @@
 # clark conventional commit helper - Enhanced version
 # https://github.com/clark-14/smart-commit
 
+setopt pipefail
+
 # === CONFIGURATION ===
-# You can override prompts by creating files in ~/.config/smart-commit/prompts/
-PROMPT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/smart-commit/prompts"
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+PROMPT_DIR_USER="${XDG_CONFIG_HOME:-$HOME/.config}/smart-commit/prompts"
+PROMPT_DIR_REPO="${SCRIPT_DIR}/prompts"
+MODEL="${SMART_COMMIT_MODEL:-mistral}"
+TIMEOUT="${SMART_COMMIT_TIMEOUT:-60}"
+SUBJECT_MAX_LENGTH="${SMART_COMMIT_SUBJECT_MAX_LENGTH:-144}"
+BODY_MAX_LENGTH="${SMART_COMMIT_BODY_MAX_LENGTH:-500}"
+MAX_DIFF_CHARS="${SMART_COMMIT_MAX_DIFF_CHARS:-6000}"
 
 # === DEFAULT PROMPT TEMPLATES ===
-# These are used if external files are not found
+# These are used if external files are not found in user/repo prompt directories.
 
 DEFAULT_FILE_PROMPT='Analyze this git diff for a single file.
-${ACCUMULATED_CHANGES}
-<current_diff file="${file_name}">
+
+File: ${FILE_NAME}
+<diff>
 ${FILE_DIFF}
-</current_diff>
+</diff>
 
-Describe what changed in ONE sentence (max 150 chars). Be factual and impersonal.
-Examples: '\''Added user authentication'\'', '\''Fixed race condition'\'', '\''Updated validation'\'''
+Task:
+- Return exactly ONE sentence describing the actual change.
+- Max 140 characters.
+- Impersonal and factual.
+- Start with a lowercase verb in imperative mood.
+- Do not mention "diff", "file", or tooling.
 
-DEFAULT_FINAL_PROMPT_VERBOSE='You are a commit message expert. Analyze ALL the file changes below and generate a comprehensive conventional commit message.
+Output only the sentence.'
 
+DEFAULT_FINAL_PROMPT_VERBOSE='You are a conventional commits expert.
+
+Changed files and summaries (${FILE_COUNT} total):
 ${ACCUMULATED_CHANGES}
 
-CRITICAL: Your message must reflect ALL ${file_count} files listed above, not just some.
+Task:
+- Identify the most important and impactful change(s) above.
+- Files marked importance="minor" are dependency/lock/generated files: ignore them unless they are the only changes.
+- You do NOT need to mention every file, only what matters.
+
+Constraints:
+- Commit type is fixed: ${TYPE}
+- Commit scope is fixed: ${SCOPE}
+- Subject must start exactly with: ${TYPE}${SCOPE}:
+- Subject max length: ${SUBJECT_MAX_LENGTH} chars, as short as possible while staying specific
+- Subject must be lowercase and in imperative mood
+- Body: 2-4 factual sentences about the key changes, max ${BODY_MAX_LENGTH} chars total
 
 Output format:
-Line 1: ${TYPE}${SCOPE}: <comprehensive description covering all changes> (max 72 chars)
+Line 1: ${TYPE}${SCOPE}: <subject>
 Line 2: (empty)
-Lines 3+: Detailed explanation (2-4 sentences, impersonal tone)
+Line 3+: body
 
-Requirements:
-- Start with non capital letter
-- The first line MUST summarize changes across all files
-- Use imperative mood ('\''add'\'', '\''fix'\'', '\''refactor'\'')
-- Be specific about what changed
-- Mention key areas if multiple components affected'
+Do not use markdown. Do not add any preamble.'
 
-DEFAULT_FINAL_PROMPT_NONVERBOSE='You are a commit message expert. Analyze ALL the file changes below.
+DEFAULT_FINAL_PROMPT_NONVERBOSE='You are a conventional commits expert.
 
+Changed files and summaries (${FILE_COUNT} total):
 ${ACCUMULATED_CHANGES}
 
-CRITICAL: Generate ONE commit message that covers ALL ${file_count} files above.
+Task:
+- Identify the most important and impactful change(s) above.
+- Files marked importance="minor" are dependency/lock/generated files: ignore them unless they are the only changes.
+- You do NOT need to mention every file, only what matters.
 
-Requirements:
-- Format: ${TYPE}${SCOPE}: <description>
-- Start with non capital letter
-- Max 72 characters
-- Must represent ALL changes, not just one file
-- Use imperative mood ('\''add'\'' not '\''added'\'')
-- Be specific and comprehensive
+Constraints:
+- Commit type is fixed: ${TYPE}
+- Commit scope is fixed: ${SCOPE}
+- Output must start exactly with: ${TYPE}${SCOPE}:
+- Hard limit: ${SUBJECT_MAX_LENGTH} chars total. Prefer the shortest subject that stays specific.
+- Lowercase imperative mood
+- Specific, never generic words like "update" or "changes"
 
-If changes span multiple areas, mention the main theme or use '\''multiple'\'' scope.
-
-Output ONLY the commit message line (no preamble, no explanation):'
+Output only one line:
+${TYPE}${SCOPE}: <subject>'
 
 # === PROMPT LOADING FUNCTIONS ===
-get_file_prompt() {
-    local external_file="$PROMPT_DIR/file_prompt.txt"
-    if [[ -f "$external_file" ]]; then
-        cat "$external_file"
-    else
-        echo "$DEFAULT_FILE_PROMPT"
+get_prompt_content() {
+    local prompt_file="$1"
+    local default_content="$2"
+
+    if [[ -f "${PROMPT_DIR_USER}/${prompt_file}" ]]; then
+        cat "${PROMPT_DIR_USER}/${prompt_file}"
+        return
     fi
+
+    if [[ -f "${PROMPT_DIR_REPO}/${prompt_file}" ]]; then
+        cat "${PROMPT_DIR_REPO}/${prompt_file}"
+        return
+    fi
+
+    printf '%s\n' "$default_content"
+}
+
+get_prompt_source() {
+    local prompt_file="$1"
+
+    if [[ -f "${PROMPT_DIR_USER}/${prompt_file}" ]]; then
+        printf '%s\n' "user (${PROMPT_DIR_USER}/${prompt_file})"
+    elif [[ -f "${PROMPT_DIR_REPO}/${prompt_file}" ]]; then
+        printf '%s\n' "repo (${PROMPT_DIR_REPO}/${prompt_file})"
+    else
+        printf '%s\n' "embedded default"
+    fi
+}
+
+get_file_prompt() {
+    get_prompt_content "file_prompt.txt" "$DEFAULT_FILE_PROMPT"
 }
 
 get_final_prompt_verbose() {
-    local external_file="$PROMPT_DIR/final_prompt_verbose.txt"
-    if [[ -f "$external_file" ]]; then
-        cat "$external_file"
-    else
-        echo "$DEFAULT_FINAL_PROMPT_VERBOSE"
-    fi
+    get_prompt_content "final_prompt_verbose.txt" "$DEFAULT_FINAL_PROMPT_VERBOSE"
 }
 
 get_final_prompt_nonverbose() {
-    local external_file="$PROMPT_DIR/final_prompt_nonverbose.txt"
-    if [[ -f "$external_file" ]]; then
-        cat "$external_file"
-    else
-        echo "$DEFAULT_FINAL_PROMPT_NONVERBOSE"
-    fi
+    get_prompt_content "final_prompt_nonverbose.txt" "$DEFAULT_FINAL_PROMPT_NONVERBOSE"
 }
 
 # === COLORS ===
@@ -96,7 +135,6 @@ NO_AI=false
 VERBOSE=false
 FAST=false
 NO_TEST=false
-TIMEOUT=60
 SHOW_CONFIG=false
 
 for arg in "$@"; do
@@ -110,77 +148,297 @@ for arg in "$@"; do
 done
 
 # === UTILITIES ===
-log_info() { echo "${CYAN}🔧${NC} $1"; }
-log_generating() { echo "🧠 ${NC} $1"; }
-log_ok() { echo "${GREEN}✓${NC} $1"; }
-log_warn() { echo "${YELLOW}⚠ ${NC} $1"; }
-log_err() { echo "${RED}✗${NC} $1"; }
+log_info() { echo "${CYAN}[i]${NC} $1"; }
+log_generating() { echo "${CYAN}[ai]${NC} $1"; }
+log_ok() { echo "${GREEN}[ok]${NC} $1"; }
+log_warn() { echo "${YELLOW}[warn]${NC} $1"; }
+log_err() { echo "${RED}[err]${NC} $1"; }
 
-divider() { print -P "%F{green}────────────────────────────────────────%f"; }
+divider() { print -P "%F{green}----------------------------------------%f"; }
 
 # Show configuration
 if $SHOW_CONFIG; then
+    custom_found=false
+
     echo "${BOLD}Smart Commit Configuration${NC}"
-    echo "Prompt directory: $PROMPT_DIR"
+    echo "Model: $MODEL"
+    echo "Timeout: ${TIMEOUT}s"
+    echo "Subject max length: ${SUBJECT_MAX_LENGTH} chars"
+    echo "Body max length (verbose): ${BODY_MAX_LENGTH} chars"
+    echo "Max diff chars per file: ${MAX_DIFF_CHARS}"
+    echo "User prompt directory: $PROMPT_DIR_USER"
+    echo "Repository prompt directory: $PROMPT_DIR_REPO"
     echo ""
-    echo "Custom prompts status:"
-    
-    local custom_found=false
+    echo "Prompt sources:"
+
     for prompt_file in "file_prompt.txt" "final_prompt_verbose.txt" "final_prompt_nonverbose.txt"; do
-        if [[ -f "$PROMPT_DIR/$prompt_file" ]]; then
-            echo "  ${GREEN}✓${NC} $prompt_file (custom)"
+        source_desc="$(get_prompt_source "$prompt_file")"
+        if [[ "$source_desc" == user* || "$source_desc" == repo* ]]; then
+            echo "  ${GREEN}*${NC} $prompt_file -> $source_desc"
             custom_found=true
         else
-            echo "  ${GRAY}○${NC} $prompt_file (default)"
+            echo "  ${GRAY}-${NC} $prompt_file -> $source_desc"
         fi
     done
-    
+
     echo ""
     if ! $custom_found; then
         echo "${CYAN}To customize prompts:${NC}"
-        echo "  mkdir -p $PROMPT_DIR"
-        echo "  vim $PROMPT_DIR/file_prompt.txt"
+        echo "  mkdir -p $PROMPT_DIR_USER"
+        echo "  cp -R $PROMPT_DIR_REPO/* $PROMPT_DIR_USER/"
     else
-        echo "${CYAN}To reset to defaults:${NC}"
-        echo "  rm -rf $PROMPT_DIR"
+        echo "${CYAN}To reset user prompts:${NC}"
+        echo "  rm -rf $PROMPT_DIR_USER"
     fi
     exit 0
 fi
 
-# Expand template variables
+# Expand known template variables without eval for safety.
 expand_template() {
     local template="$1"
-    eval "cat <<TEMPLATE_EOF
-$template
-TEMPLATE_EOF"
+    template="${template//'${ACCUMULATED_CHANGES}'/$ACCUMULATED_CHANGES}"
+    template="${template//'${FILE_NAME}'/$FILE_NAME}"
+    template="${template//'${FILE_DIFF}'/$FILE_DIFF}"
+    template="${template//'${FILE_COUNT}'/$FILE_COUNT}"
+    template="${template//'${TYPE}'/$TYPE}"
+    template="${template//'${SCOPE}'/$SCOPE}"
+    template="${template//'${SUBJECT_MAX_LENGTH}'/$SUBJECT_MAX_LENGTH}"
+    template="${template//'${BODY_MAX_LENGTH}'/$BODY_MAX_LENGTH}"
+    printf '%s\n' "$template"
+}
+
+# Truncate oversized diffs so prompts stay fast and focused on the actual change.
+truncate_diff() {
+    local diff_text="$1"
+
+    if (( ${#diff_text} > MAX_DIFF_CHARS )); then
+        printf '%s\n' "${diff_text[1,$MAX_DIFF_CHARS]}"$'\n... (diff truncated for brevity)'
+    else
+        printf '%s\n' "$diff_text"
+    fi
+}
+
+# Lock/generated files rarely matter for the commit narrative; skip the AI call for them.
+is_trivial_file() {
+    local f="$1"
+    case "$f" in
+        *package-lock.json|*npm-shrinkwrap.json|*yarn.lock|*pnpm-lock.yaml|*Gemfile.lock|*poetry.lock|*Cargo.lock|*go.sum|*composer.lock|*.min.js|*.min.css|*.map)
+            return 0 ;;
+        *)
+            return 1 ;;
+    esac
+}
+
+trivial_file_summary() {
+    local f="$1"
+    case "$f" in
+        *.min.js|*.min.css|*.map) printf '%s\n' "update generated asset" ;;
+        *) printf '%s\n' "update dependency lock file" ;;
+    esac
+}
+
+normalize_scope() {
+    local raw_scope="$1"
+    local normalized
+
+    normalized="$(echo "$raw_scope" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+    normalized="${normalized:l}"
+    normalized="$(echo "$normalized" | sed -E 's/[[:space:]]+/-/g; s/[^a-z0-9._\/-]+/-/g; s/^-+//; s/-+$//; s/-+/-/g')"
+
+    printf '%s\n' "$normalized"
+}
+
+normalize_subject_line() {
+    local raw_line="$1"
+    local prefix="${TYPE}${SCOPE}: "
+    local line desc first_char rest available
+
+    line="$(echo "$raw_line" | tr '\n' ' ' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/[[:space:]]+/ /g')"
+    line="$(echo "$line" | sed -E 's/^"|"$//g; s/^'"'"'|'"'"'$//g')"
+
+    if [[ "$line" != ${TYPE}${SCOPE}:* ]]; then
+        line="$(echo "$line" | sed -E 's/^[a-z]+(\([^)]+\))?!?:[[:space:]]*//')"
+        line="${prefix}${line}"
+    fi
+
+    desc="${line#${prefix}}"
+    desc="$(echo "$desc" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/\.+$//')"
+
+    if [[ -z "$desc" ]]; then
+        desc="update commit content"
+    fi
+
+    first_char="${desc[1,1]}"
+    rest="${desc[2,-1]}"
+    if [[ -n "$first_char" ]]; then
+        desc="${first_char:l}${rest}"
+    fi
+
+    line="${prefix}${desc}"
+    if (( ${#line} > SUBJECT_MAX_LENGTH )); then
+        available=$((SUBJECT_MAX_LENGTH - ${#prefix}))
+        if (( available < 12 )); then
+            available=12
+        fi
+        desc="${desc[1,$available]}"
+        # Remove trailing spaces first
+        desc="$(echo "$desc" | sed -E 's/[[:space:]]+$//')"
+        # Remove last word if it looks incomplete (2 chars or less, or ends preposition)
+        local last_word
+        while [[ -n "$desc" && "$desc" == *' '* ]]; do
+            last_word="${desc##* }"
+            if (( ${#last_word} <= 3 )); then
+                desc="${desc% *}"
+            else
+                break
+            fi
+        done
+        line="${prefix}${desc}"
+    fi
+
+    printf '%s\n' "$line"
+}
+
+normalize_ai_commit_message() {
+    local ai_output="$1"
+    local subject body result
+
+    subject="$(echo "$ai_output" | sed '/^[[:space:]]*$/d' | head -n 1)"
+    subject="$(normalize_subject_line "$subject")"
+
+    if $VERBOSE; then
+        body="$(echo "$ai_output" | sed '1,/^[[:space:]]*$/d' | sed '/^[[:space:]]*$/d')"
+        if [[ -n "$body" ]]; then
+            if (( ${#body} > BODY_MAX_LENGTH )); then
+                body="${body[1,$BODY_MAX_LENGTH]}..."
+            fi
+            result="$subject
+
+$body"
+            printf '%s\n' "$result"
+            return
+        fi
+    fi
+
+    printf '%s\n' "$subject"
+}
+
+subject_is_too_generic() {
+    local subject_line="$1"
+    local lowered="${subject_line:l}"
+
+    [[ "$lowered" =~ ':[[:space:]]*(update|changes|misc|various|improve|fixes?)$' ]]
+}
+
+# A short subject is desirable; only flag it when it is so short it can't be meaningful.
+subject_appears_incomplete() {
+    local subject_line="$1"
+    local prefix="${TYPE}${SCOPE}: "
+    local desc="${subject_line#${prefix}}"
+
+    (( ${#desc} < 8 ))
+}
+
+needs_subject_retry() {
+    local subject_line="$1"
+
+    if subject_is_too_generic "$subject_line"; then
+        return 0
+    fi
+
+    if subject_appears_incomplete "$subject_line"; then
+        return 0
+    fi
+
+    return 1
+}
+
+build_retry_prompt() {
+    local previous_subject="$1"
+
+    cat <<EOF
+Your previous conventional commit subject was too generic or unclear.
+
+Changed files and summaries:
+${ACCUMULATED_CHANGES}
+
+Previous subject:
+${previous_subject}
+
+Constraints:
+- Focus on the single most important change. Ignore files marked importance="minor".
+- Commit type is fixed: ${TYPE}
+- Commit scope is fixed: ${SCOPE}
+- Output must start exactly with: ${TYPE}${SCOPE}:
+- Max length: ${SUBJECT_MAX_LENGTH} chars, as short as possible
+- Lowercase imperative mood
+- Be specific and non-generic
+
+Output exactly one line:
+${TYPE}${SCOPE}: <subject>
+EOF
+}
+
+generate_commit_message_with_retry() {
+    local base_prompt="$1"
+    local attempts=2
+    local attempt ai_output candidate subject retry_prompt
+
+    for attempt in {1..$attempts}; do
+        ai_output="$(call_ollama "$base_prompt")"
+        [[ -z "$ai_output" ]] && continue
+
+        candidate="$(normalize_ai_commit_message "$ai_output")"
+        subject="$(echo "$candidate" | head -n 1)"
+
+        if ! needs_subject_retry "$subject"; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+
+        if [[ $attempt -lt $attempts ]]; then
+            ! $FAST && log_warn "subject too generic, retrying"
+            retry_prompt="$(build_retry_prompt "$subject")"
+            base_prompt="$retry_prompt"
+        fi
+    done
+
+    return 1
 }
 
 # Call Ollama with timeout and retry
 call_ollama() {
     local prompt="$1"
     local max_attempts=3
+    local output
 
     for attempt in {1..$max_attempts}; do
-        local output=""
+        output=""
 
         if command -v timeout >/dev/null 2>&1; then
-            output=$(timeout $TIMEOUT ollama run mistral "$prompt" 2>/dev/null)
+            output="$(timeout "$TIMEOUT" ollama run "$MODEL" "$prompt" 2>/dev/null)"
         elif command -v gtimeout >/dev/null 2>&1; then
-            output=$(gtimeout $TIMEOUT ollama run mistral "$prompt" 2>/dev/null)
+            output="$(gtimeout "$TIMEOUT" ollama run "$MODEL" "$prompt" 2>/dev/null)"
         else
-            output=$(ollama run mistral "$prompt" 2>/dev/null)
+            output="$(ollama run "$MODEL" "$prompt" 2>/dev/null)"
         fi
 
-        [[ $? -eq 0 && -n "$output" ]] && { echo "$output"; return 0; }
-        [[ $attempt -lt $max_attempts ]] && log_warn "Attempt $attempt failed, retrying..."
+        if [[ $? -eq 0 && -n "$output" ]]; then
+            printf '%s\n' "$output"
+            return 0
+        fi
+
+        if [[ $attempt -lt $max_attempts ]]; then
+            log_warn "attempt $attempt failed, retrying"
+        fi
     done
 
     return 1
 }
 
 # === VALIDATION ===
-if ! git rev-parse --git-dir > /dev/null 2>&1; then
-    log_err "Not a git repository"
+if ! git rev-parse --git-dir >/dev/null 2>&1; then
+    log_err "not a git repository"
     exit 1
 fi
 
@@ -193,25 +451,25 @@ ALL_UNSTAGED=("${UNSTAGED_FILES[@]}" "${UNTRACKED_FILES[@]}")
 
 if [[ ${#STAGED_FILES[@]} -eq 0 ]]; then
     if [[ ${#ALL_UNSTAGED[@]} -eq 0 ]]; then
-        log_err "No changes to commit"
+        log_err "no changes to commit"
         exit 1
     fi
 
     if ! $FAST; then
-        log_warn "No files staged for commit"
+        log_warn "no files staged for commit"
         echo
         print -P "%F{yellow}Modified/Untracked files:%f"
 
-        local i=1
-        local -A file_map
+        i=1
+        typeset -A file_map
         for file in "${UNSTAGED_FILES[@]}"; do
             print -P "%F{cyan}$i)%f %F{yellow}M%f $file"
-            file_map[$i]=$file
+            file_map[$i]="$file"
             ((i++))
         done
         for file in "${UNTRACKED_FILES[@]}"; do
             print -P "%F{cyan}$i)%f %F{green}?%f $file"
-            file_map[$i]=$file
+            file_map[$i]="$file"
             ((i++))
         done
 
@@ -227,26 +485,26 @@ if [[ ${#STAGED_FILES[@]} -eq 0 ]]; then
         case "$add_choice" in
             a|A)
                 git add -A
-                log_ok "All files staged"
+                log_ok "all files staged"
                 ;;
             q|Q)
-                log_warn "Cancelled"
+                log_warn "cancelled"
                 exit 0
                 ;;
             *)
                 IFS=',' read -rA selected <<< "$add_choice"
-                local added=0
+                added=0
                 for num in "${selected[@]}"; do
-                    num=$(echo "$num" | xargs)
+                    num="$(echo "$num" | xargs)"
                     if [[ -n "${file_map[$num]}" ]]; then
                         git add "${file_map[$num]}"
-                        log_ok "Staged: ${file_map[$num]}"
+                        log_ok "staged: ${file_map[$num]}"
                         ((added++))
                     fi
                 done
 
                 if [[ $added -eq 0 ]]; then
-                    log_err "No valid files selected"
+                    log_err "no valid files selected"
                     exit 1
                 fi
                 ;;
@@ -254,29 +512,29 @@ if [[ ${#STAGED_FILES[@]} -eq 0 ]]; then
         echo
     else
         git add -A
-        log_ok "All files staged (fast mode)"
+        log_ok "all files staged (fast mode)"
     fi
 elif [[ ${#ALL_UNSTAGED[@]} -gt 0 ]] && ! $FAST; then
-    log_info "Found ${#STAGED_FILES[@]} staged and ${#ALL_UNSTAGED[@]} unstaged files"
+    log_info "found ${#STAGED_FILES[@]} staged and ${#ALL_UNSTAGED[@]} unstaged files"
     echo
 
     print -P "%F{green}Staged:%f"
     for file in "${STAGED_FILES[@]}"; do
-        print -P "  %F{green}✓%f $file"
+        print -P "  %F{green}*%f $file"
     done
     echo
 
     print -P "%F{yellow}Unstaged:%f"
-    local i=1
-    local -A file_map
+    i=1
+    typeset -A file_map
     for file in "${UNSTAGED_FILES[@]}"; do
         print -P "%F{cyan}$i)%f %F{yellow}M%f $file"
-        file_map[$i]=$file
+        file_map[$i]="$file"
         ((i++))
     done
     for file in "${UNTRACKED_FILES[@]}"; do
         print -P "%F{cyan}$i)%f %F{green}?%f $file"
-        file_map[$i]=$file
+        file_map[$i]="$file"
         ((i++))
     done
     echo
@@ -286,7 +544,7 @@ elif [[ ${#ALL_UNSTAGED[@]} -gt 0 ]] && ! $FAST; then
     case "$add_more" in
         a|A)
             git add -A
-            log_ok "All remaining files staged"
+            log_ok "all remaining files staged"
             echo
             ;;
         n|N|"")
@@ -294,10 +552,10 @@ elif [[ ${#ALL_UNSTAGED[@]} -gt 0 ]] && ! $FAST; then
         *)
             IFS=',' read -rA selected <<< "$add_more"
             for num in "${selected[@]}"; do
-                num=$(echo "$num" | xargs)
+                num="$(echo "$num" | xargs)"
                 if [[ -n "${file_map[$num]}" ]]; then
                     git add "${file_map[$num]}"
-                    log_ok "Staged: ${file_map[$num]}"
+                    log_ok "staged: ${file_map[$num]}"
                 fi
             done
             echo
@@ -306,7 +564,7 @@ elif [[ ${#ALL_UNSTAGED[@]} -gt 0 ]] && ! $FAST; then
 fi
 
 if git diff --cached --quiet; then
-    log_err "No staged changes to commit"
+    log_err "no staged changes to commit"
     exit 1
 fi
 
@@ -342,109 +600,123 @@ case $type_choice in
     8) TYPE="chore" ;;
     9) TYPE="ci" ;;
     10) TYPE="build" ;;
-    *) log_err "Invalid choice"; exit 1 ;;
+    *) log_err "invalid choice"; exit 1 ;;
 esac
 
 # === SCOPE ===
 if ! $FAST; then
-    read "scope?Enter scope (optional): "
+    read "scope_input?Enter scope (optional): "
 else
-    scope=""
+    scope_input=""
 fi
 
+scope="$(normalize_scope "$scope_input")"
 SCOPE=""
-[[ -n "$scope" ]] && SCOPE="($scope)"
+if [[ -n "$scope" ]]; then
+    SCOPE="($scope)"
+fi
 
 # === AI GENERATION ===
 COMMIT_MSG=""
-AI_EXPLANATION=""
+FINAL_PROMPT=""
 
 if ! $NO_AI && command -v ollama >/dev/null 2>&1; then
     if $NO_TEST; then
-        CHANGED_FILES=(${(f)"$(git diff --cached --name-only | grep -v '/test/')"})
+        CHANGED_FILES=(${(f)"$(git diff --cached --name-only | grep -Eiv '(^|/)(test|tests)/|(_test\.|\.test\.)' )"})
     else
         CHANGED_FILES=(${(f)"$(git diff --cached --name-only)"})
     fi
-    total_files=${#CHANGED_FILES[@]}
 
+    if [[ ${#CHANGED_FILES[@]} -eq 0 ]]; then
+        CHANGED_FILES=(${(f)"$(git diff --cached --name-only)"})
+        ! $FAST && log_warn "--no-test excluded all files, using all staged files"
+    fi
+
+    total_files=${#CHANGED_FILES[@]}
     if [[ $total_files -gt 0 ]]; then
-        ! $FAST && log_info "Analyzing $total_files file(s)..." && echo
+        ! $FAST && log_info "analyzing $total_files file(s) with model $MODEL" && echo
 
         ACCUMULATED_CHANGES=""
+        FILE_COUNT="$total_files"
 
-        # Analyze each file
-        for file_name in $CHANGED_FILES; do
-            ! $FAST && print -P "%F{green}📄 $file_name%f"
+        for file_name in "${CHANGED_FILES[@]}"; do
+            FILE_NAME="$file_name"
+            importance="normal"
 
-            FILE_DIFF=$(git diff --cached -U3 -- "$file_name")
-            
-            FILE_PROMPT_TEMPLATE=$(get_file_prompt)
-            FILE_PROMPT=$(expand_template "$FILE_PROMPT_TEMPLATE")
+            if is_trivial_file "$file_name"; then
+                importance="minor"
+                change_desc="$(trivial_file_summary "$file_name")"
+                ! $FAST && print -P "%F{green}FILE $file_name%f %F{240}(skipped AI, trivial file)%f"
+            else
+                FILE_DIFF="$(truncate_diff "$(git diff --cached -U3 -- "$file_name")")"
 
-            change_desc=$(call_ollama "$FILE_PROMPT")
+                ! $FAST && print -P "%F{green}FILE $file_name%f"
+
+                FILE_PROMPT_TEMPLATE="$(get_file_prompt)"
+                FILE_PROMPT="$(expand_template "$FILE_PROMPT_TEMPLATE")"
+                change_desc="$(call_ollama "$FILE_PROMPT")"
+            fi
 
             if [[ -n "$change_desc" ]]; then
-                change_desc=$(echo "$change_desc" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-                ! $FAST && print -P "%F{240}  → $change_desc%f" && echo
-                ACCUMULATED_CHANGES+="<file name=\"$file_name\">
-$change_desc
-</file>
-"
+                change_desc="$(echo "$change_desc" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+                ! $FAST && print -P "%F{240}  -> $change_desc%f" && echo
+                ACCUMULATED_CHANGES+=$'<file name="'
+                ACCUMULATED_CHANGES+="$file_name"
+                ACCUMULATED_CHANGES+=$'" importance="'
+                ACCUMULATED_CHANGES+="$importance"
+                ACCUMULATED_CHANGES+=$'">\n'
+                ACCUMULATED_CHANGES+="$change_desc"
+                ACCUMULATED_CHANGES+=$'\n</file>\n'
+            else
+                ! $FAST && log_warn "no AI summary for $file_name"
             fi
         done
 
-        # Generate final message
-        ! $FAST && log_generating "Generating commit message..."
-
-        file_count=$(echo "$ACCUMULATED_CHANGES" | grep -c '<file name=')
+        ! $FAST && log_generating "generating final commit message"
 
         if $VERBOSE; then
-            FINAL_PROMPT_TEMPLATE=$(get_final_prompt_verbose)
+            FINAL_PROMPT_TEMPLATE="$(get_final_prompt_verbose)"
         else
-            FINAL_PROMPT_TEMPLATE=$(get_final_prompt_nonverbose)
+            FINAL_PROMPT_TEMPLATE="$(get_final_prompt_nonverbose)"
         fi
-        
-        FINAL_PROMPT=$(expand_template "$FINAL_PROMPT_TEMPLATE")
 
-        AI_OUTPUT=$(call_ollama "$FINAL_PROMPT")
-
-        if [[ -n "$AI_OUTPUT" ]]; then
-            if $VERBOSE; then
-                COMMIT_MSG=$(echo "$AI_OUTPUT" | head -n 1 | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-                AI_EXPLANATION=$(echo "$AI_OUTPUT" | tail -n +3 | sed '/^[[:space:]]*$/d')
-                [[ -n "$AI_EXPLANATION" ]] && COMMIT_MSG="$COMMIT_MSG
-
-$AI_EXPLANATION"
-            else
-                COMMIT_MSG=$(echo "$AI_OUTPUT" | sed '/^[[:space:]]*$/d' | head -n 1 | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-
-                if [[ ! "$COMMIT_MSG" =~ ^${TYPE} ]]; then
-                    log_warn "AI didn't respect format, fixing..."
-                    COMMIT_MSG="${TYPE}${SCOPE}: ${COMMIT_MSG}"
-                fi
-            fi
+        FINAL_PROMPT="$(expand_template "$FINAL_PROMPT_TEMPLATE")"
+        COMMIT_MSG="$(generate_commit_message_with_retry "$FINAL_PROMPT")"
+        if [[ -z "$COMMIT_MSG" ]]; then
+            log_warn "AI message generation did not pass quality checks"
         fi
     fi
 fi
 
 # === FALLBACK ===
 if [[ -z "$COMMIT_MSG" ]]; then
-    $NO_AI && log_warn "AI disabled (--no-ai)" || log_warn "AI generation failed"
+    if $NO_AI; then
+        log_warn "AI disabled (--no-ai)"
+    else
+        log_warn "AI generation failed"
+    fi
 
     if $FAST; then
-        COMMIT_MSG="${TYPE}${SCOPE}: update"
+        COMMIT_MSG="$(normalize_subject_line "${TYPE}${SCOPE}: update staged changes")"
     else
         read "description?Enter description: "
-        [[ -z "$description" ]] && log_err "Description cannot be empty" && exit 1
-        COMMIT_MSG="${TYPE}${SCOPE}: ${description}"
+        if [[ -z "$description" ]]; then
+            log_err "description cannot be empty"
+            exit 1
+        fi
+        COMMIT_MSG="$(normalize_subject_line "$description")"
     fi
 fi
 
 # === FAST MODE: COMMIT DIRECTLY ===
 if $FAST; then
     git commit -m "$COMMIT_MSG"
-    log_ok "Commit successful!"
-    exit 0
+    if [[ $? -eq 0 ]]; then
+        log_ok "commit successful"
+        exit 0
+    fi
+    log_err "commit failed"
+    exit 1
 fi
 
 # === INTERACTIVE MENU ===
@@ -464,50 +736,46 @@ while true; do
     case "$choice" in
         c|C)
             git commit -m "$COMMIT_MSG"
-            log_ok "Commit successful!"
-            exit 0
+            if [[ $? -eq 0 ]]; then
+                log_ok "commit successful"
+                exit 0
+            fi
+            log_err "commit failed"
             ;;
         e|E)
-            TEMP_FILE=$(mktemp)
+            TEMP_FILE="$(mktemp)"
             echo "$COMMIT_MSG" > "$TEMP_FILE"
             ${EDITOR:-vim} "$TEMP_FILE"
             git commit -F "$TEMP_FILE"
+            commit_status=$?
             rm -f "$TEMP_FILE"
-            log_ok "Commit successful!"
-            exit 0
+            if [[ $commit_status -eq 0 ]]; then
+                log_ok "commit successful"
+                exit 0
+            fi
+            log_err "commit failed"
             ;;
         r|R)
-            log_info "Regenerating..."
-            echo
-
-            AI_OUTPUT=$(call_ollama "$FINAL_PROMPT")
-            if [[ -n "$AI_OUTPUT" ]]; then
-                if $VERBOSE; then
-                    COMMIT_MSG=$(echo "$AI_OUTPUT" | head -n 1 | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-                    AI_EXPLANATION=$(echo "$AI_OUTPUT" | tail -n +3 | sed '/^[[:space:]]*$/d')
-                    [[ -n "$AI_EXPLANATION" ]] && COMMIT_MSG="$COMMIT_MSG
-
-$AI_EXPLANATION"
-                else
-                    COMMIT_MSG=$(echo "$AI_OUTPUT" | sed '/^[[:space:]]*$/d' | head -n 1 | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-
-                    if [[ ! "$COMMIT_MSG" =~ ^${TYPE} ]]; then
-                        log_warn "AI didn't respect format, fixing..."
-                        COMMIT_MSG="${TYPE}${SCOPE}: ${COMMIT_MSG}"
-                    fi
-                fi
-            else
-                log_warn "Regeneration failed, keeping previous message"
+            if [[ -z "$FINAL_PROMPT" ]]; then
+                log_warn "cannot regenerate: no final prompt available"
+                continue
             fi
-            continue
+
+            log_info "regenerating"
+            echo
+            regenerated_msg="$(generate_commit_message_with_retry "$FINAL_PROMPT")"
+            if [[ -n "$regenerated_msg" ]]; then
+                COMMIT_MSG="$regenerated_msg"
+            else
+                log_warn "regeneration failed, keeping previous message"
+            fi
             ;;
         d|D|q|Q)
-            log_warn "Commit cancelled"
+            log_warn "commit cancelled"
             exit 0
             ;;
         *)
-            log_warn "Invalid choice"
-            continue
+            log_warn "invalid choice"
             ;;
     esac
 done

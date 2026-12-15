@@ -181,7 +181,13 @@ vim ~/.config/smart-commit/prompts/final_prompt_nonverbose.txt
 vim ~/.config/smart-commit/prompts/final_prompt_verbose.txt
 ```
 
-See [prompts/](https://claude.ai/chat/prompts/) directory for examples.
+The script loads prompts with this priority:
+
+1. `~/.config/smart-commit/prompts/`
+2. `./prompts/` in this repository
+3. embedded defaults inside `smart-commit.sh`
+
+See local `prompts/` directory for examples.
 
 ### Environment Variables
 
@@ -199,18 +205,18 @@ export SMART_COMMIT_TIMEOUT=60
 
 Following [Conventional Commits](https://www.conventionalcommits.org/):
 
-|Type|Description|
-|---|---|
-|`feat`|New feature|
-|`fix`|Bug fix|
-|`docs`|Documentation changes|
-|`style`|Code style (formatting, semicolons, etc.)|
-|`refactor`|Code refactoring|
-|`perf`|Performance improvements|
-|`test`|Adding tests|
-|`chore`|Maintenance tasks|
-|`ci`|CI/CD changes|
-|`build`|Build system changes|
+| Type       | Description                               |
+| ---------- | ----------------------------------------- |
+| `feat`     | New feature                               |
+| `fix`      | Bug fix                                   |
+| `docs`     | Documentation changes                     |
+| `style`    | Code style (formatting, semicolons, etc.) |
+| `refactor` | Code refactoring                          |
+| `perf`     | Performance improvements                  |
+| `test`     | Adding tests                              |
+| `chore`    | Maintenance tasks                         |
+| `ci`       | CI/CD changes                             |
+| `build`    | Build system changes                      |
 
 ## 🛠 Troubleshooting
 
@@ -304,7 +310,6 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
 
 ## 🙏 Acknowledgments
 
