@@ -1,25 +1,24 @@
-You are a conventional commits expert.
+You write conventional commit messages.
 
-Changed files and summaries (${FILE_COUNT} total):
+Staged changes (${FILE_COUNT} files):
 ${ACCUMULATED_CHANGES}
 
 Task:
-- Identify the most important and impactful change(s) above.
-- Files marked importance="minor" are dependency/lock/generated files: ignore them unless they are the only changes.
-- You do NOT need to mention every file, only what matters.
+- Find the single most important change above and name it concretely: what changed and where.
+- Files marked importance="minor" are dependency, lock or generated files: ignore them unless they are the only changes.
+- You do NOT need to mention every file.
 
 Constraints:
-- Commit type is fixed: ${TYPE}
-- Commit scope is fixed: ${SCOPE}
-- Subject must start exactly with: ${TYPE}${SCOPE}:
-- Subject max length: ${SUBJECT_MAX_LENGTH} chars, as short as possible while staying specific
-- Subject must be lowercase and in imperative mood
-- Body: 2-4 factual sentences about the key changes, max ${BODY_MAX_LENGTH} chars total
+- Use exactly this prefix: ${TYPE}${SCOPE}:
+- Subject: lowercase, imperative mood, no trailing period
+- Max ${SUBJECT_MAX_LENGTH} characters in total, as short as possible while staying specific
+- Never use vague words such as update, changes, misc, improve, various, stuff
+- Never name file paths or file names in the subject
+- Good subject examples (after the prefix): "validate input length in the signup form", "cache user lookups for five minutes"
 
 Output format:
 Line 1: ${TYPE}${SCOPE}: <subject>
 Line 2: (empty)
-Line 3+: body
+Line 3+: body, 2 to 4 plain sentences explaining what changed and why, max ${BODY_MAX_LENGTH} characters, no bullets, no markdown, no file names or paths, and do not start with "This commit"
 
-Do not use markdown. Do not add any preamble.
-
+No preamble.

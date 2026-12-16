@@ -1,0 +1,25 @@
+Analyze these staged changes and choose the conventional commit type and scope.
+
+Changed files and summaries (${FILE_COUNT} total):
+${ACCUMULATED_CHANGES}
+
+Types:
+- feat: adds a new function, method, endpoint, option or capability that users or callers can use
+- fix: corrects wrong behavior, a crash or a wrong result
+- docs: documentation only
+- style: formatting or whitespace only, no logic change
+- refactor: restructures code (moves, renames, extracts) with the same behavior; never use it for new functions
+- perf: makes something measurably faster or leaner
+- test: adds or changes tests only
+- chore: maintenance, dependencies, configuration, tooling
+- ci: CI/CD pipeline files
+- build: build system or packaging
+
+When unsure between feat and refactor: if the change adds behavior, it is feat.
+
+Scope: the single module or area the change belongs to (for example auth, api, parser, cli). Use lowercase, one word or kebab-case. Leave it empty if the changes span many unrelated areas.
+Files marked importance="minor" are dependency, lock or generated files: ignore them unless they are the only changes.
+
+Output exactly these two lines and nothing else:
+TYPE: <type>
+SCOPE: <scope or empty>

@@ -70,7 +70,8 @@ check_requirements() {
         echo -e "  Install it with: ${CYAN}curl -fsSL https://ollama.ai/install.sh | sh${NC}"
         echo -e "  Then run: ${CYAN}ollama pull mistral${NC}"
         echo ""
-        read -p "Continue anyway? (y/n) " -n 1 -r
+        # Read from the terminal: with `curl | bash`, stdin is the script itself.
+        read -p "Continue anyway? (y/n) " -n 1 -r REPLY < /dev/tty || REPLY="n"
         echo
         if [[ ! $REPLY =~ ^[Yy]$ ]]; then
             exit 0
@@ -174,27 +175,8 @@ setup_aliases() {
     fi
 }
 
-download_example_prompts() {
-    print_step "Downloading example prompts..."
-    
-    local prompt_dir="$HOME/.config/smart-commit/prompts"
-    mkdir -p "$prompt_dir"
-    
-    local base_url="https://raw.githubusercontent.com/clark-14/smart-commit/main/prompts"
-    local prompts=("file_prompt.txt" "final_prompt_verbose.txt" "final_prompt_nonverbose.txt")
-    
-    for prompt in "${prompts[@]}"; do
-        if [ ! -f "$prompt_dir/$prompt" ]; then
-            if curl -fsSL "$base_url/$prompt" -o "$prompt_dir/$prompt" 2>/dev/null; then
-                print_success "Downloaded $prompt"
-            else
-                print_warning "Could not download $prompt (using defaults)"
-            fi
-        else
-            print_success "$prompt already exists"
-        fi
-    done
-}
+# Prompts are not copied here on purpose: a copied prompt would shadow every future
+# improvement to the defaults. Users create overrides only for what they want to change.
 
 print_next_steps() {
     echo ""
@@ -217,6 +199,7 @@ print_next_steps() {
     echo -e "   ${BLUE}git sc --fast${NC}      # Quick commit"
     echo -e "   ${BLUE}git sc --verbose${NC}   # Detailed commit"
     echo -e "   ${BLUE}git sc --no-ai${NC}     # Manual mode"
+    echo -e "   ${BLUE}git sc --config${NC}    # Show model and prompt sources"
     echo ""
     echo -e "${BOLD}Documentation:${NC}"
     echo -e "   ${CYAN}https://github.com/clark-14/smart-commit${NC}"
@@ -237,7 +220,6 @@ main() {
     download_script
     setup_path
     setup_aliases
-    download_example_prompts
     print_next_steps
 }
 

@@ -1,5 +1,5 @@
 #!/bin/zsh
-# clark conventional commit helper - Enhanced version
+# smart-commit - conventional commits generated from the staged diff by a local Ollama model
 # https://github.com/clark-14/smart-commit
 
 setopt pipefail
@@ -8,93 +8,120 @@ setopt pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
 PROMPT_DIR_USER="${XDG_CONFIG_HOME:-$HOME/.config}/smart-commit/prompts"
 PROMPT_DIR_REPO="${SCRIPT_DIR}/prompts"
-MODEL="${SMART_COMMIT_MODEL:-mistral}"
-TIMEOUT="${SMART_COMMIT_TIMEOUT:-60}"
-SUBJECT_MAX_LENGTH="${SMART_COMMIT_SUBJECT_MAX_LENGTH:-144}"
+MODEL="${SMART_COMMIT_MODEL:-}"                  # empty: first installed model of PREFERRED_MODELS
+PREFERRED_MODELS=(qwen2.5-coder:7b llama3.1:8b mistral:latest)
+TIMEOUT="${SMART_COMMIT_TIMEOUT:-120}"
+SUBJECT_MAX_LENGTH="${SMART_COMMIT_SUBJECT_MAX_LENGTH:-72}"
 BODY_MAX_LENGTH="${SMART_COMMIT_BODY_MAX_LENGTH:-500}"
+BODY_WRAP="${SMART_COMMIT_BODY_WRAP:-72}"
 MAX_DIFF_CHARS="${SMART_COMMIT_MAX_DIFF_CHARS:-6000}"
+COMMIT_TYPES=(feat fix docs style refactor perf test chore ci build)
 
 # === DEFAULT PROMPT TEMPLATES ===
-# These are used if external files are not found in user/repo prompt directories.
+# Used only when no external file exists in the user or repo prompt directories.
+# Keep these in sync with prompts/*.txt.
 
-DEFAULT_FILE_PROMPT='Analyze this git diff for a single file.
+DEFAULT_FILE_PROMPT='Describe one file change from a git diff.
 
 File: ${FILE_NAME}
+Change: ${FILE_STATUS}
 <diff>
 ${FILE_DIFF}
 </diff>
 
 Task:
-- Return exactly ONE sentence describing the actual change.
+- Write exactly ONE sentence describing what the change does, concretely: name the function, feature, rule or value affected.
 - Max 140 characters.
-- Impersonal and factual.
-- Start with a lowercase verb in imperative mood.
-- Do not mention "diff", "file", or tooling.
+- Impersonal and factual. Lowercase imperative mood, for example "validate token expiry before issuing a session".
+- Do not mention the diff, the file, tooling, or AI.
 
 Output only the sentence.'
 
-DEFAULT_FINAL_PROMPT_VERBOSE='You are a conventional commits expert.
+DEFAULT_TYPE_PROMPT='Analyze these staged changes and choose the conventional commit type and scope.
 
 Changed files and summaries (${FILE_COUNT} total):
 ${ACCUMULATED_CHANGES}
 
-Task:
-- Identify the most important and impactful change(s) above.
-- Files marked importance="minor" are dependency/lock/generated files: ignore them unless they are the only changes.
-- You do NOT need to mention every file, only what matters.
+Types:
+- feat: adds a new function, method, endpoint, option or capability that users or callers can use
+- fix: corrects wrong behavior, a crash or a wrong result
+- docs: documentation only
+- style: formatting or whitespace only, no logic change
+- refactor: restructures code (moves, renames, extracts) with the same behavior; never use it for new functions
+- perf: makes something measurably faster or leaner
+- test: adds or changes tests only
+- chore: maintenance, dependencies, configuration, tooling
+- ci: CI/CD pipeline files
+- build: build system or packaging
 
-Constraints:
-- Commit type is fixed: ${TYPE}
-- Commit scope is fixed: ${SCOPE}
-- Subject must start exactly with: ${TYPE}${SCOPE}:
-- Subject max length: ${SUBJECT_MAX_LENGTH} chars, as short as possible while staying specific
-- Subject must be lowercase and in imperative mood
-- Body: 2-4 factual sentences about the key changes, max ${BODY_MAX_LENGTH} chars total
+When unsure between feat and refactor: if the change adds behavior, it is feat.
 
-Output format:
-Line 1: ${TYPE}${SCOPE}: <subject>
-Line 2: (empty)
-Line 3+: body
+Scope: the single module or area the change belongs to (for example auth, api, parser, cli). Use lowercase, one word or kebab-case. Leave it empty if the changes span many unrelated areas.
+Files marked importance="minor" are dependency, lock or generated files: ignore them unless they are the only changes.
 
-Do not use markdown. Do not add any preamble.'
+Output exactly these two lines and nothing else:
+TYPE: <type>
+SCOPE: <scope or empty>'
 
-DEFAULT_FINAL_PROMPT_NONVERBOSE='You are a conventional commits expert.
+DEFAULT_FINAL_PROMPT_NONVERBOSE='You write conventional commit subjects.
 
-Changed files and summaries (${FILE_COUNT} total):
+Staged changes (${FILE_COUNT} files):
 ${ACCUMULATED_CHANGES}
 
 Task:
-- Identify the most important and impactful change(s) above.
-- Files marked importance="minor" are dependency/lock/generated files: ignore them unless they are the only changes.
-- You do NOT need to mention every file, only what matters.
+- Find the single most important change above and name it concretely: what changed and where.
+- Files marked importance="minor" are dependency, lock or generated files: ignore them unless they are the only changes.
+- You do NOT need to mention every file.
 
 Constraints:
-- Commit type is fixed: ${TYPE}
-- Commit scope is fixed: ${SCOPE}
-- Output must start exactly with: ${TYPE}${SCOPE}:
-- Hard limit: ${SUBJECT_MAX_LENGTH} chars total. Prefer the shortest subject that stays specific.
-- Lowercase imperative mood
-- Specific, never generic words like "update" or "changes"
+- Use exactly this prefix: ${TYPE}${SCOPE}:
+- Subject: lowercase, imperative mood, no trailing period
+- Max ${SUBJECT_MAX_LENGTH} characters in total, as short as possible while staying specific
+- Never use vague words such as update, changes, misc, improve, various, stuff
+- Never name file paths or file names in the subject
+
+Good subject examples (after the prefix): "validate input length in the signup form", "cache user lookups for five minutes", "remove deprecated v1 export endpoint".
 
 Output only one line:
 ${TYPE}${SCOPE}: <subject>'
 
-# === PROMPT LOADING FUNCTIONS ===
+DEFAULT_FINAL_PROMPT_VERBOSE='You write conventional commit messages.
+
+Staged changes (${FILE_COUNT} files):
+${ACCUMULATED_CHANGES}
+
+Task:
+- Find the single most important change above and name it concretely: what changed and where.
+- Files marked importance="minor" are dependency, lock or generated files: ignore them unless they are the only changes.
+- You do NOT need to mention every file.
+
+Constraints:
+- Use exactly this prefix: ${TYPE}${SCOPE}:
+- Subject: lowercase, imperative mood, no trailing period
+- Max ${SUBJECT_MAX_LENGTH} characters in total, as short as possible while staying specific
+- Never use vague words such as update, changes, misc, improve, various, stuff
+- Never name file paths or file names in the subject
+- Good subject examples (after the prefix): "validate input length in the signup form", "cache user lookups for five minutes"
+
+Output format:
+Line 1: ${TYPE}${SCOPE}: <subject>
+Line 2: (empty)
+Line 3+: body, 2 to 4 plain sentences explaining what changed and why, max ${BODY_MAX_LENGTH} characters, no bullets, no markdown, no file names or paths, and do not start with "This commit"
+
+No preamble.'
+
+# === PROMPT LOADING ===
 get_prompt_content() {
     local prompt_file="$1"
     local default_content="$2"
 
     if [[ -f "${PROMPT_DIR_USER}/${prompt_file}" ]]; then
         cat "${PROMPT_DIR_USER}/${prompt_file}"
-        return
-    fi
-
-    if [[ -f "${PROMPT_DIR_REPO}/${prompt_file}" ]]; then
+    elif [[ -f "${PROMPT_DIR_REPO}/${prompt_file}" ]]; then
         cat "${PROMPT_DIR_REPO}/${prompt_file}"
-        return
+    else
+        printf '%s\n' "$default_content"
     fi
-
-    printf '%s\n' "$default_content"
 }
 
 get_prompt_source() {
@@ -109,26 +136,19 @@ get_prompt_source() {
     fi
 }
 
-get_file_prompt() {
-    get_prompt_content "file_prompt.txt" "$DEFAULT_FILE_PROMPT"
-}
+get_file_prompt()           { get_prompt_content "file_prompt.txt" "$DEFAULT_FILE_PROMPT"; }
+get_type_prompt()           { get_prompt_content "type_prompt.txt" "$DEFAULT_TYPE_PROMPT"; }
+get_final_prompt_verbose()  { get_prompt_content "final_prompt_verbose.txt" "$DEFAULT_FINAL_PROMPT_VERBOSE"; }
+get_final_prompt_nonverbose() { get_prompt_content "final_prompt_nonverbose.txt" "$DEFAULT_FINAL_PROMPT_NONVERBOSE"; }
 
-get_final_prompt_verbose() {
-    get_prompt_content "final_prompt_verbose.txt" "$DEFAULT_FINAL_PROMPT_VERBOSE"
-}
-
-get_final_prompt_nonverbose() {
-    get_prompt_content "final_prompt_nonverbose.txt" "$DEFAULT_FINAL_PROMPT_NONVERBOSE"
-}
-
-# === COLORS ===
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-CYAN='\033[0;36m'
-GRAY='\033[0;90m'
-BOLD='\033[1m'
-NC='\033[0m'
+# === COLORS (real escape bytes, so they survive printf and print -r) ===
+RED=$'\033[0;31m'
+GREEN=$'\033[0;32m'
+YELLOW=$'\033[1;33m'
+CYAN=$'\033[0;36m'
+GRAY=$'\033[0;90m'
+BOLD=$'\033[1m'
+NC=$'\033[0m'
 
 # === FLAGS ===
 NO_AI=false
@@ -137,6 +157,23 @@ FAST=false
 NO_TEST=false
 SHOW_CONFIG=false
 
+usage() {
+    cat <<EOF
+Usage: smart-commit.sh [options]
+
+  --verbose   subject plus body explaining what changed and why
+  --fast      no prompts: AI picks type and scope, commits right away
+  --no-ai     manual mode, no model calls
+  --no-test   leave test files out of the analysis
+  --config    show resolved model, limits and prompt sources
+  --help      show this help
+
+Environment:
+  SMART_COMMIT_MODEL, SMART_COMMIT_TIMEOUT, SMART_COMMIT_SUBJECT_MAX_LENGTH,
+  SMART_COMMIT_BODY_MAX_LENGTH, SMART_COMMIT_BODY_WRAP, SMART_COMMIT_MAX_DIFF_CHARS
+EOF
+}
+
 for arg in "$@"; do
     case "$arg" in
         --no-ai) NO_AI=true ;;
@@ -144,34 +181,114 @@ for arg in "$@"; do
         --fast) FAST=true ;;
         --no-test) NO_TEST=true ;;
         --config) SHOW_CONFIG=true ;;
+        --help|-h) usage; exit 0 ;;
+        *) printf '%s\n' "${RED}[err]${NC} unknown option: $arg" >&2; usage >&2; exit 1 ;;
     esac
 done
 
 # === UTILITIES ===
-log_info() { echo "${CYAN}[i]${NC} $1"; }
-log_generating() { echo "${CYAN}[ai]${NC} $1"; }
-log_ok() { echo "${GREEN}[ok]${NC} $1"; }
-log_warn() { echo "${YELLOW}[warn]${NC} $1"; }
-log_err() { echo "${RED}[err]${NC} $1"; }
+log_info()       { printf '%s\n' "${CYAN}[i]${NC} $*"; }
+log_generating() { printf '%s\n' "${CYAN}[ai]${NC} $*"; }
+log_ok()         { printf '%s\n' "${GREEN}[ok]${NC} $*"; }
+log_warn()       { printf '%s\n' "${YELLOW}[warn]${NC} $*" >&2; }
+log_err()        { printf '%s\n' "${RED}[err]${NC} $*" >&2; }
 
 divider() { print -P "%F{green}----------------------------------------%f"; }
 
-# Show configuration
+# Timeout helper, chosen once. Empty array expands to nothing.
+TIMEOUT_CMD=()
+if command -v timeout >/dev/null 2>&1; then
+    TIMEOUT_CMD=(timeout "$TIMEOUT")
+elif command -v gtimeout >/dev/null 2>&1; then
+    TIMEOUT_CMD=(gtimeout "$TIMEOUT")
+fi
+
+# === AI SETUP ===
+AI_READY=false
+AI_STATUS="not checked"
+INSTALLED_MODELS=""
+
+model_is_installed() {
+    printf '%s\n' "$INSTALLED_MODELS" | grep -Fxq -e "$1" -e "$1:latest"
+}
+
+# Resolve the model and check that ollama is reachable and the model is pulled.
+setup_ai() {
+    AI_READY=false
+
+    if ! command -v ollama >/dev/null 2>&1; then
+        AI_STATUS="ollama is not installed"
+        return 1
+    fi
+
+    if ! ollama list >/dev/null 2>&1; then
+        AI_STATUS="ollama server is not reachable (try: ollama serve)"
+        return 1
+    fi
+
+    INSTALLED_MODELS="$(ollama list 2>/dev/null | awk 'NR>1 && NF {print $1}')"
+
+    if [[ -z "$MODEL" ]]; then
+        local candidate
+        for candidate in "${PREFERRED_MODELS[@]}"; do
+            if model_is_installed "$candidate"; then
+                MODEL="$candidate"
+                break
+            fi
+        done
+        [[ -z "$MODEL" ]] && MODEL="mistral"
+    fi
+
+    if ! model_is_installed "$MODEL"; then
+        AI_STATUS="model '$MODEL' is not installed (run: ollama pull $MODEL)"
+        return 1
+    fi
+
+    AI_READY=true
+    AI_STATUS="$MODEL"
+    return 0
+}
+
+# Call the model once with timeout; prints the raw answer.
+call_ollama() {
+    local text="$1"
+    local attempt output rc
+
+    for attempt in 1 2; do
+        # </dev/null: ollama would otherwise read the rest of our stdin as extra prompt text.
+        output="$("${TIMEOUT_CMD[@]}" ollama run "$MODEL" "$text" </dev/null 2>/dev/null)"
+        rc=$?
+
+        if [[ $rc -eq 0 && -n "$output" ]]; then
+            printf '%s\n' "$output"
+            return 0
+        fi
+
+        if [[ $attempt -lt 2 ]]; then
+            log_warn "model call failed (attempt $attempt), retrying"
+        fi
+    done
+
+    return 1
+}
+
+# === CONFIG VIEW ===
 if $SHOW_CONFIG; then
-    custom_found=false
+    if ! $NO_AI; then setup_ai >/dev/null 2>&1; fi
 
     echo "${BOLD}Smart Commit Configuration${NC}"
-    echo "Model: $MODEL"
-    echo "Timeout: ${TIMEOUT}s"
+    echo "Model: ${AI_STATUS}"
     echo "Subject max length: ${SUBJECT_MAX_LENGTH} chars"
-    echo "Body max length (verbose): ${BODY_MAX_LENGTH} chars"
+    echo "Body max length (verbose): ${BODY_MAX_LENGTH} chars, wrapped at ${BODY_WRAP}"
     echo "Max diff chars per file: ${MAX_DIFF_CHARS}"
+    echo "Timeout: ${TIMEOUT}s per model call"
     echo "User prompt directory: $PROMPT_DIR_USER"
     echo "Repository prompt directory: $PROMPT_DIR_REPO"
     echo ""
     echo "Prompt sources:"
 
-    for prompt_file in "file_prompt.txt" "final_prompt_verbose.txt" "final_prompt_nonverbose.txt"; do
+    custom_found=false
+    for prompt_file in "file_prompt.txt" "type_prompt.txt" "final_prompt_verbose.txt" "final_prompt_nonverbose.txt"; do
         source_desc="$(get_prompt_source "$prompt_file")"
         if [[ "$source_desc" == user* || "$source_desc" == repo* ]]; then
             echo "  ${GREEN}*${NC} $prompt_file -> $source_desc"
@@ -185,7 +302,7 @@ if $SHOW_CONFIG; then
     if ! $custom_found; then
         echo "${CYAN}To customize prompts:${NC}"
         echo "  mkdir -p $PROMPT_DIR_USER"
-        echo "  cp -R $PROMPT_DIR_REPO/* $PROMPT_DIR_USER/"
+        echo "  cp $PROMPT_DIR_REPO/*.txt $PROMPT_DIR_USER/   # then edit only what you need"
     else
         echo "${CYAN}To reset user prompts:${NC}"
         echo "  rm -rf $PROMPT_DIR_USER"
@@ -193,11 +310,13 @@ if $SHOW_CONFIG; then
     exit 0
 fi
 
-# Expand known template variables without eval for safety.
+# === TEMPLATES ===
+# Expand known placeholders without eval.
 expand_template() {
     local template="$1"
     template="${template//'${ACCUMULATED_CHANGES}'/$ACCUMULATED_CHANGES}"
     template="${template//'${FILE_NAME}'/$FILE_NAME}"
+    template="${template//'${FILE_STATUS}'/$FILE_STATUS}"
     template="${template//'${FILE_DIFF}'/$FILE_DIFF}"
     template="${template//'${FILE_COUNT}'/$FILE_COUNT}"
     template="${template//'${TYPE}'/$TYPE}"
@@ -207,7 +326,7 @@ expand_template() {
     printf '%s\n' "$template"
 }
 
-# Truncate oversized diffs so prompts stay fast and focused on the actual change.
+# Truncate oversized diffs so prompts stay small and focused.
 truncate_diff() {
     local diff_text="$1"
 
@@ -218,10 +337,10 @@ truncate_diff() {
     fi
 }
 
-# Lock/generated files rarely matter for the commit narrative; skip the AI call for them.
+# === FILE CLASSIFICATION ===
+# Lock and generated files rarely matter for the message; skip the AI call for them.
 is_trivial_file() {
-    local f="$1"
-    case "$f" in
+    case "$1" in
         *package-lock.json|*npm-shrinkwrap.json|*yarn.lock|*pnpm-lock.yaml|*Gemfile.lock|*poetry.lock|*Cargo.lock|*go.sum|*composer.lock|*.min.js|*.min.css|*.map)
             return 0 ;;
         *)
@@ -230,210 +349,362 @@ is_trivial_file() {
 }
 
 trivial_file_summary() {
-    local f="$1"
-    case "$f" in
+    case "$1" in
         *.min.js|*.min.css|*.map) printf '%s\n' "update generated asset" ;;
         *) printf '%s\n' "update dependency lock file" ;;
     esac
 }
 
-normalize_scope() {
-    local raw_scope="$1"
-    local normalized
-
-    normalized="$(echo "$raw_scope" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
-    normalized="${normalized:l}"
-    normalized="$(echo "$normalized" | sed -E 's/[[:space:]]+/-/g; s/[^a-z0-9._\/-]+/-/g; s/^-+//; s/-+$//; s/-+/-/g')"
-
-    printf '%s\n' "$normalized"
+is_test_file() {
+    case "$1" in
+        test/*|tests/*|*/test/*|*/tests/*|*_test.*|*.test.*) return 0 ;;
+    esac
+    return 1
 }
 
-normalize_subject_line() {
-    local raw_line="$1"
-    local prefix="${TYPE}${SCOPE}: "
-    local line desc first_char rest available
+is_doc_file() {
+    case "$1" in
+        *.md|*.rst|*.txt|docs/*|*/docs/*|LICENSE|*/LICENSE) return 0 ;;
+    esac
+    return 1
+}
 
-    line="$(echo "$raw_line" | tr '\n' ' ' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/[[:space:]]+/ /g')"
-    line="$(echo "$line" | sed -E 's/^"|"$//g; s/^'"'"'|'"'"'$//g')"
+is_ci_file() {
+    case "$1" in
+        .github/*|*/.github/*|.gitlab-ci.yml|.circleci/*|.travis.yml|azure-pipelines.yml|Jenkinsfile|*/Jenkinsfile) return 0 ;;
+    esac
+    return 1
+}
 
-    if [[ "$line" != ${TYPE}${SCOPE}:* ]]; then
-        line="$(echo "$line" | sed -E 's/^[a-z]+(\([^)]+\))?!?:[[:space:]]*//')"
-        line="${prefix}${line}"
+# Unambiguous cases decided from file paths alone: tests, docs, CI, lock/generated files.
+# Prints a type, or nothing when the AI has to decide.
+suggest_type_from_paths() {
+    local f all_tests=true all_docs=true all_ci=true all_trivial=true
+
+    for f in "${STAGED_FILES[@]}"; do
+        is_test_file "$f" || all_tests=false
+        is_doc_file "$f" || all_docs=false
+        is_ci_file "$f" || all_ci=false
+        is_trivial_file "$f" || all_trivial=false
+    done
+
+    if $all_tests; then printf '%s\n' "test"
+    elif $all_docs; then printf '%s\n' "docs"
+    elif $all_ci; then printf '%s\n' "ci"
+    elif $all_trivial; then printf '%s\n' "chore"
     fi
+}
 
-    desc="${line#${prefix}}"
-    desc="$(echo "$desc" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/\.+$//')"
+# Files that usually should not end up in a commit. Warn (and abort in fast mode).
+warn_sensitive_files() {
+    local f
+    local hits=()
 
-    if [[ -z "$desc" ]]; then
-        desc="update commit content"
-    fi
+    for f in "$@"; do
+        case "$f" in
+            *.example|*.sample|*.template|*.dist) continue ;;
+            .env|*/.env|.env.*|*/.env.*|*.pem|*.key|*.p12|*.pfx|id_rsa|*/id_rsa|id_ed25519|*/id_ed25519|*credentials.json|*secrets.*)
+                hits+=("$f") ;;
+        esac
+    done
 
-    first_char="${desc[1,1]}"
-    rest="${desc[2,-1]}"
-    if [[ -n "$first_char" ]]; then
-        desc="${first_char:l}${rest}"
-    fi
-
-    line="${prefix}${desc}"
-    if (( ${#line} > SUBJECT_MAX_LENGTH )); then
-        available=$((SUBJECT_MAX_LENGTH - ${#prefix}))
-        if (( available < 12 )); then
-            available=12
+    if (( ${#hits[@]} > 0 )); then
+        log_warn "possibly sensitive files are staged: ${hits[*]}"
+        if $FAST; then
+            log_err "aborting fast commit; unstage them with: git restore --staged <file>"
+            exit 1
         fi
-        desc="${desc[1,$available]}"
-        # Remove trailing spaces first
-        desc="$(echo "$desc" | sed -E 's/[[:space:]]+$//')"
-        # Remove last word if it looks incomplete (2 chars or less, or ends preposition)
-        local last_word
-        while [[ -n "$desc" && "$desc" == *' '* ]]; do
-            last_word="${desc##* }"
-            if (( ${#last_word} <= 3 )); then
-                desc="${desc% *}"
-            else
-                break
-            fi
-        done
-        line="${prefix}${desc}"
+    fi
+}
+
+# === TEXT NORMALIZATION ===
+normalize_scope() {
+    local s="$1"
+
+    s="${s:l}"
+    s="${s//[\"\'()]/}"
+    s="$(printf '%s' "$s" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/[[:space:]_]+/-/g; s/[^a-z0-9./-]+/-/g; s/-+/-/g; s/^[-./]+//; s/[-./]+$//')"
+
+    case "$s" in
+        none|null|na|n/a|empty|-) s="" ;;
+    esac
+
+    printf '%s\n' "$s"
+}
+
+is_valid_type() {
+    local t
+    for t in "${COMMIT_TYPES[@]}"; do
+        [[ "$t" == "$1" ]] && return 0
+    done
+    return 1
+}
+
+# Strip labels the model may add ("Line 1:", "Subject:", ...) and markdown fences.
+clean_model_output() {
+    printf '%s\n' "$1" | sed -E '/^[[:space:]]*```/d'
+}
+
+strip_labels() {
+    printf '%s\n' "$1" | sed -E 's/^[[:space:]]*([Ll]ine 1|[Ss]ubject|[Cc]ommit message|[Oo]utput)[[:space:]]*:[[:space:]]*//'
+}
+
+# Build "<type>(<scope>): <desc>", lowercase, no trailing period, within SUBJECT_MAX_LENGTH.
+# Cuts only at word boundaries.
+normalize_subject_line() {
+    local raw="$1"
+    local prefix="${TYPE}${SCOPE}: "
+    local desc cut max last
+
+    desc="$(printf '%s' "$raw" | tr '\n' ' ' | sed -E 's/`//g; s/^[[:space:]]+//; s/[[:space:]]+$//; s/[[:space:]]+/ /g')"
+    desc="${desc//\"/}"
+    desc="$(printf '%s' "$desc" | sed -E 's/^[A-Za-z]+(\([^)]*\))?!?:[[:space:]]*//; s/^[Ss]ubject:[[:space:]]*//; s/[[:space:].]+$//')"
+
+    [[ -z "$desc" ]] && desc="update staged changes"
+
+    if [[ "${desc[2]}" != [A-Z] ]]; then
+        desc="${desc[1]:l}${desc[2,-1]}"
     fi
 
-    printf '%s\n' "$line"
+    # Conventional subjects are imperative: "adds x" becomes "add x".
+    desc="$(printf '%s' "$desc" | sed -E 's/^adds /add /; s/^removes /remove /; s/^fixes /fix /; s/^updates /update /; s/^refactors /refactor /; s/^introduces /introduce /; s/^implements /implement /; s/^replaces /replace /; s/^returns /return /; s/^handles /handle /; s/^improves /improve /; s/^creates /create /; s/^enables /enable /; s/^disables /disable /; s/^moves /move /; s/^renames /rename /; s/^validates /validate /; s/^ensures /ensure /; s/^prevents /prevent /; s/^extracts /extract /; s/^switches /switch /; s/^drops /drop /; s/^sets /set /; s/^uses /use /; s/^makes /make /; s/^allows /allow /; s/^stops /stop /; s/^adjusts /adjust /; s/^deletes /delete /; s/^removes /remove /')"
+
+    max=$(( SUBJECT_MAX_LENGTH - ${#prefix} ))
+    (( max < 20 )) && max=20
+
+    if (( ${#desc} > max )); then
+        cut="${desc[1,$max]}"
+        if [[ "${desc[$((max+1))]}" != " " && "$cut" == *" "* ]]; then
+            cut="${cut% *}"
+        fi
+        desc="$cut"
+        # Drop dangling filler words at the end.
+        while [[ "$desc" == *" "* ]]; do
+            last="${desc##* }"
+            case "$last" in
+                and|or|the|a|an|of|for|with|to|in|on|from|by|via|into) desc="${desc% *}" ;;
+                *) break ;;
+            esac
+        done
+    fi
+
+    printf '%s%s\n' "$prefix" "$desc"
+}
+
+# Everything after the first non-empty line, trimmed of blank edges and labels.
+extract_body() {
+    clean_model_output "$1" | awk '
+        !started { if ($0 ~ /[^[:space:]]/) started = 1; next }
+        { lines[++n] = $0 }
+        END {
+            s = 1; while (s <= n && lines[s] ~ /^[[:space:]]*$/) s++
+            e = n; while (e >= s && lines[e] ~ /^[[:space:]]*$/) e--
+            for (i = s; i <= e; i++) print lines[i]
+        }' | sed -E 's/^[[:space:]]*([Bb]ody|[Ll]ine [0-9]+\+?)[[:space:]]*:[[:space:]]*//'
+}
+
+format_body() {
+    local body="$1"
+
+    body="${body//\`/}"
+    body="$(printf '%s\n' "$body" | fold -s -w "$BODY_WRAP")"
+    if (( ${#body} > BODY_MAX_LENGTH )); then
+        body="${body[1,$BODY_MAX_LENGTH]}"
+        body="${body%$'\n'*}"
+    fi
+    printf '%s\n' "$body"
 }
 
 normalize_ai_commit_message() {
     local ai_output="$1"
-    local subject body result
+    local subject body
 
-    subject="$(echo "$ai_output" | sed '/^[[:space:]]*$/d' | head -n 1)"
+    subject="$(clean_model_output "$ai_output" | awk 'NF {print; exit}')"
+    subject="$(strip_labels "$subject")"
     subject="$(normalize_subject_line "$subject")"
 
     if $VERBOSE; then
-        body="$(echo "$ai_output" | sed '1,/^[[:space:]]*$/d' | sed '/^[[:space:]]*$/d')"
+        body="$(format_body "$(extract_body "$ai_output")")"
         if [[ -n "$body" ]]; then
-            if (( ${#body} > BODY_MAX_LENGTH )); then
-                body="${body[1,$BODY_MAX_LENGTH]}..."
-            fi
-            result="$subject
-
-$body"
-            printf '%s\n' "$result"
-            return
+            printf '%s\n\n%s\n' "$subject" "$body"
+            return 0
         fi
     fi
 
     printf '%s\n' "$subject"
 }
 
+# Subject checks used to decide whether to ask the model again.
 subject_is_too_generic() {
-    local subject_line="$1"
-    local lowered="${subject_line:l}"
-
+    local lowered="${1:l}"
     [[ "$lowered" =~ ':[[:space:]]*(update|changes|misc|various|improve|fixes?)$' ]]
 }
 
-# A short subject is desirable; only flag it when it is so short it can't be meaningful.
 subject_appears_incomplete() {
-    local subject_line="$1"
     local prefix="${TYPE}${SCOPE}: "
-    local desc="${subject_line#${prefix}}"
-
+    local desc="${1#"$prefix"}"
     (( ${#desc} < 8 ))
 }
 
-needs_subject_retry() {
-    local subject_line="$1"
-
-    if subject_is_too_generic "$subject_line"; then
-        return 0
-    fi
-
-    if subject_appears_incomplete "$subject_line"; then
-        return 0
-    fi
-
-    return 1
+# Subjects naming a path ("src/utils/cache.js") are noise; the message should name the behavior.
+subject_mentions_path() {
+    local prefix="${TYPE}${SCOPE}: "
+    local desc="${1#"$prefix"}"
+    [[ "$desc" == */* || "$desc" =~ '\.[a-z]{1,5}([^a-z]|$)' ]]
 }
 
-build_retry_prompt() {
-    local previous_subject="$1"
+# === AI STEPS ===
 
-    cat <<EOF
-Your previous conventional commit subject was too generic or unclear.
+# Per-file one-sentence summaries. Sets ACCUMULATED_CHANGES and FILE_COUNT.
+analyze_changes() {
+    local file_name change_desc importance
+    local -a files=("${CHANGED_FILES[@]}")
 
-Changed files and summaries:
-${ACCUMULATED_CHANGES}
+    ACCUMULATED_CHANGES=""
+    FILE_COUNT="${#files[@]}"
+    ANALYSIS_OK=false
 
-Previous subject:
-${previous_subject}
+    ! $FAST && log_info "analyzing ${FILE_COUNT} file(s) with model ${MODEL}" && echo
 
-Constraints:
-- Focus on the single most important change. Ignore files marked importance="minor".
-- Commit type is fixed: ${TYPE}
-- Commit scope is fixed: ${SCOPE}
-- Output must start exactly with: ${TYPE}${SCOPE}:
-- Max length: ${SUBJECT_MAX_LENGTH} chars, as short as possible
-- Lowercase imperative mood
-- Be specific and non-generic
+    for file_name in "${files[@]}"; do
+        FILE_NAME="$file_name"
+        FILE_STATUS="${FILE_STATUS_MAP[$file_name]:-modified}"
+        importance="normal"
 
-Output exactly one line:
-${TYPE}${SCOPE}: <subject>
-EOF
+        if is_trivial_file "$file_name"; then
+            importance="minor"
+            change_desc="$(trivial_file_summary "$file_name")"
+            ! $FAST && printf '%s\n' "${GREEN}FILE${NC} $file_name ${GRAY}(skipped AI, trivial file)${NC}"
+        else
+            FILE_DIFF="$(truncate_diff "$(git diff --cached --no-renames --no-color --no-ext-diff -U3 -- "$file_name")")"
+            ! $FAST && printf '%s\n' "${GREEN}FILE${NC} $file_name"
+            change_desc="$(call_ollama "$(expand_template "$(get_file_prompt)")")"
+        fi
+
+        change_desc="$(printf '%s' "$change_desc" | tr '\n' ' ' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+        change_desc="${change_desc[1,200]}"
+
+        if [[ -n "$change_desc" ]]; then
+            ANALYSIS_OK=true
+            ! $FAST && printf '%s\n' "${GRAY}  -> ${change_desc}${NC}" && echo
+            ACCUMULATED_CHANGES+="<file name=\"${file_name}\" status=\"${FILE_STATUS}\" importance=\"${importance}\">"$'\n'
+            ACCUMULATED_CHANGES+="${change_desc}"$'\n'
+            ACCUMULATED_CHANGES+="</file>"$'\n'
+        else
+            ! $FAST && log_warn "no AI summary for $file_name"
+        fi
+    done
 }
 
-generate_commit_message_with_retry() {
+# One call that proposes type and scope; sets SUGGESTED_TYPE and SUGGESTED_SCOPE (may stay empty).
+# A path-based type, when one applies, wins over the model.
+suggest_type_scope() {
+    local out t s det
+
+    det="$(suggest_type_from_paths)"
+    SUGGESTED_TYPE="$det"
+    SUGGESTED_SCOPE=""
+
+    out="$(call_ollama "$(expand_template "$(get_type_prompt)")")" || return 1
+    out="$(clean_model_output "$out" | tr '[:upper:]' '[:lower:]')"
+
+    t="$(printf '%s\n' "$out" | sed -nE 's/^[^a-z]*type[^a-z]*:[^a-z]*([a-z]+).*$/\1/p' | head -n 1)"
+    s="$(printf '%s\n' "$out" | sed -nE 's/^[^a-z]*scope[^a-z]*:[[:space:]]*(.*)$/\1/p' | head -n 1)"
+
+    if [[ -z "$det" ]] && is_valid_type "$t"; then
+        SUGGESTED_TYPE="$t"
+    fi
+    SUGGESTED_SCOPE="$(normalize_scope "$s")"
+    # A suggested scope must be a short slug; drop paths and sentences the model sometimes produces.
+    if [[ ! "$SUGGESTED_SCOPE" =~ ^[a-z0-9][a-z0-9-]{0,23}$ ]]; then
+        SUGGESTED_SCOPE=""
+    fi
+}
+
+# Generate the final message. Retries once with a note if the subject is too generic.
+generate_commit_message() {
     local base_prompt="$1"
     local attempts=2
-    local attempt ai_output candidate subject retry_prompt
+    local attempt ai_output candidate subject last=""
 
-    for attempt in {1..$attempts}; do
-        ai_output="$(call_ollama "$base_prompt")"
+    for attempt in 1 2; do
+        ai_output="$(call_ollama "$base_prompt")" || continue
         [[ -z "$ai_output" ]] && continue
 
         candidate="$(normalize_ai_commit_message "$ai_output")"
-        subject="$(echo "$candidate" | head -n 1)"
+        subject="${candidate%%$'\n'*}"
+        last="$candidate"
 
-        if ! needs_subject_retry "$subject"; then
+        if ! subject_is_too_generic "$subject" && ! subject_appears_incomplete "$subject" && ! subject_mentions_path "$subject"; then
             printf '%s\n' "$candidate"
             return 0
         fi
 
         if [[ $attempt -lt $attempts ]]; then
-            ! $FAST && log_warn "subject too generic, retrying"
-            retry_prompt="$(build_retry_prompt "$subject")"
-            base_prompt="$retry_prompt"
+            ! $FAST && log_warn "subject too generic or names a file path, asking again"
+            base_prompt="${base_prompt}
+
+Your previous subject was too generic or named a file path: \"${subject}\"
+Rewrite it naming the concrete behavior that changed, without file paths. Keep the same output format."
         fi
     done
+
+    if [[ -n "$last" ]]; then
+        ! $FAST && log_warn "subject is still generic; review it or edit with [e]"
+        printf '%s\n' "$last"
+        return 0
+    fi
 
     return 1
 }
 
-# Call Ollama with timeout and retry
-call_ollama() {
-    local prompt="$1"
-    local max_attempts=3
-    local output
+# === INTERACTIVE PROMPTS ===
+ask_type() {
+    local choice i=1 t
 
-    for attempt in {1..$max_attempts}; do
-        output=""
+    print -P "%F{yellow}Commit type:%f"
+    for t in "${COMMIT_TYPES[@]}"; do
+        printf '  %2d) %-9s' "$i" "$t"
+        (( i % 5 == 0 )) && echo
+        (( i++ ))
+    done
+    echo
+    echo
 
-        if command -v timeout >/dev/null 2>&1; then
-            output="$(timeout "$TIMEOUT" ollama run "$MODEL" "$prompt" 2>/dev/null)"
-        elif command -v gtimeout >/dev/null 2>&1; then
-            output="$(gtimeout "$TIMEOUT" ollama run "$MODEL" "$prompt" 2>/dev/null)"
+    while true; do
+        if [[ -n "$SUGGESTED_TYPE" ]]; then
+            read "choice?Type [${SUGGESTED_TYPE}]: " || exit 1
         else
-            output="$(ollama run "$MODEL" "$prompt" 2>/dev/null)"
+            read "choice?Type: " || exit 1
         fi
+        choice="${choice:l}"
+        choice="${choice// /}"
 
-        if [[ $? -eq 0 && -n "$output" ]]; then
-            printf '%s\n' "$output"
+        if [[ -z "$choice" && -n "$SUGGESTED_TYPE" ]]; then
+            TYPE="$SUGGESTED_TYPE"
             return 0
         fi
-
-        if [[ $attempt -lt $max_attempts ]]; then
-            log_warn "attempt $attempt failed, retrying"
+        if [[ "$choice" == <-> ]] && (( choice >= 1 && choice <= ${#COMMIT_TYPES[@]} )); then
+            TYPE="${COMMIT_TYPES[$choice]}"
+            return 0
         fi
+        if is_valid_type "$choice"; then
+            TYPE="$choice"
+            return 0
+        fi
+        log_warn "invalid type: ${choice:-(empty)}"
     done
+}
 
-    return 1
+ask_scope() {
+    local input hint="${SUGGESTED_SCOPE:-none}"
+
+    read "input?Scope [${hint}] (- for none): " || exit 1
+    case "$input" in
+        "") SCOPE_CHOSEN="$SUGGESTED_SCOPE" ;;
+        -|none) SCOPE_CHOSEN="" ;;
+        *) SCOPE_CHOSEN="$(normalize_scope "$input")" ;;
+    esac
 }
 
 # === VALIDATION ===
@@ -442,9 +713,9 @@ if ! git rev-parse --git-dir >/dev/null 2>&1; then
     exit 1
 fi
 
-# === SMART GIT ADD ===
-STAGED_FILES=(${(f)"$(git diff --cached --name-only 2>/dev/null)"})
-UNSTAGED_FILES=(${(f)"$(git diff --name-only 2>/dev/null)"})
+# === STAGING ===
+STAGED_FILES=(${(f)"$(git diff --cached --no-renames --name-only 2>/dev/null)"})
+UNSTAGED_FILES=(${(f)"$(git diff --no-renames --name-only 2>/dev/null)"})
 UNTRACKED_FILES=(${(f)"$(git ls-files --others --exclude-standard 2>/dev/null)"})
 
 ALL_UNSTAGED=("${UNSTAGED_FILES[@]}" "${UNTRACKED_FILES[@]}")
@@ -480,7 +751,7 @@ if [[ ${#STAGED_FILES[@]} -eq 0 ]]; then
         print "  q) Quit"
         echo
 
-        read "add_choice?Your choice: "
+        read "add_choice?Your choice: " || exit 1
 
         case "$add_choice" in
             a|A)
@@ -497,7 +768,7 @@ if [[ ${#STAGED_FILES[@]} -eq 0 ]]; then
                 for num in "${selected[@]}"; do
                     num="$(echo "$num" | xargs)"
                     if [[ -n "${file_map[$num]}" ]]; then
-                        git add "${file_map[$num]}"
+                        git add -- "${file_map[$num]}"
                         log_ok "staged: ${file_map[$num]}"
                         ((added++))
                     fi
@@ -539,7 +810,7 @@ elif [[ ${#ALL_UNSTAGED[@]} -gt 0 ]] && ! $FAST; then
     done
     echo
 
-    read "add_more?Add more files? (a)ll / (1,2,3) specific / (n)o: "
+    read "add_more?Add more files? (a)ll / (1,2,3) specific / (n)o: " || exit 1
 
     case "$add_more" in
         a|A)
@@ -554,7 +825,7 @@ elif [[ ${#ALL_UNSTAGED[@]} -gt 0 ]] && ! $FAST; then
             for num in "${selected[@]}"; do
                 num="$(echo "$num" | xargs)"
                 if [[ -n "${file_map[$num]}" ]]; then
-                    git add "${file_map[$num]}"
+                    git add -- "${file_map[$num]}"
                     log_ok "staged: ${file_map[$num]}"
                 fi
             done
@@ -571,147 +842,114 @@ fi
 # === STAGED FILES SUMMARY ===
 if ! $FAST; then
     print -P "%F{cyan}Files to commit:%f"
-    git diff --cached --name-status
+    git diff --cached --no-renames --name-status
     echo
 fi
 
-# === SELECT COMMIT TYPE ===
-if ! $FAST; then
-    print -P "%F{yellow}Select commit type:%f"
-    print "1) feat      2) fix"
-    print "3) docs      4) style"
-    print "5) refactor  6) perf"
-    print "7) test      8) chore"
-    print "9) ci        10) build"
-    echo
-    read "type_choice?Enter choice (1-10): "
-else
-    type_choice=1
+STAGED_FILES=(${(f)"$(git diff --cached --no-renames --name-only)"})
+warn_sensitive_files "${STAGED_FILES[@]}"
+
+typeset -gA FILE_STATUS_MAP
+for line in "${(@f)$(git diff --cached --no-renames --name-status)}"; do
+    st="${line%%$'\t'*}"
+    file_rel="${line#*$'\t'}"
+    case "$st" in
+        A) FILE_STATUS_MAP[$file_rel]="added" ;;
+        D) FILE_STATUS_MAP[$file_rel]="deleted" ;;
+        *) FILE_STATUS_MAP[$file_rel]="modified" ;;
+    esac
+done
+
+# === AI SETUP AND ANALYSIS ===
+AI_READY=false
+ANALYSIS_OK=false
+SUGGESTED_TYPE=""
+SUGGESTED_SCOPE=""
+
+if ! $NO_AI; then
+    setup_ai
+    if ! $AI_READY; then
+        log_warn "AI unavailable: ${AI_STATUS}"
+    fi
 fi
 
-case $type_choice in
-    1) TYPE="feat" ;;
-    2) TYPE="fix" ;;
-    3) TYPE="docs" ;;
-    4) TYPE="style" ;;
-    5) TYPE="refactor" ;;
-    6) TYPE="perf" ;;
-    7) TYPE="test" ;;
-    8) TYPE="chore" ;;
-    9) TYPE="ci" ;;
-    10) TYPE="build" ;;
-    *) log_err "invalid choice"; exit 1 ;;
-esac
-
-# === SCOPE ===
-if ! $FAST; then
-    read "scope_input?Enter scope (optional): "
-else
-    scope_input=""
-fi
-
-scope="$(normalize_scope "$scope_input")"
-SCOPE=""
-if [[ -n "$scope" ]]; then
-    SCOPE="($scope)"
-fi
-
-# === AI GENERATION ===
-COMMIT_MSG=""
-FINAL_PROMPT=""
-
-if ! $NO_AI && command -v ollama >/dev/null 2>&1; then
+if $AI_READY; then
+    CHANGED_FILES=("${STAGED_FILES[@]}")
     if $NO_TEST; then
-        CHANGED_FILES=(${(f)"$(git diff --cached --name-only | grep -Eiv '(^|/)(test|tests)/|(_test\.|\.test\.)' )"})
-    else
-        CHANGED_FILES=(${(f)"$(git diff --cached --name-only)"})
-    fi
-
-    if [[ ${#CHANGED_FILES[@]} -eq 0 ]]; then
-        CHANGED_FILES=(${(f)"$(git diff --cached --name-only)"})
-        ! $FAST && log_warn "--no-test excluded all files, using all staged files"
-    fi
-
-    total_files=${#CHANGED_FILES[@]}
-    if [[ $total_files -gt 0 ]]; then
-        ! $FAST && log_info "analyzing $total_files file(s) with model $MODEL" && echo
-
-        ACCUMULATED_CHANGES=""
-        FILE_COUNT="$total_files"
-
-        for file_name in "${CHANGED_FILES[@]}"; do
-            FILE_NAME="$file_name"
-            importance="normal"
-
-            if is_trivial_file "$file_name"; then
-                importance="minor"
-                change_desc="$(trivial_file_summary "$file_name")"
-                ! $FAST && print -P "%F{green}FILE $file_name%f %F{240}(skipped AI, trivial file)%f"
-            else
-                FILE_DIFF="$(truncate_diff "$(git diff --cached -U3 -- "$file_name")")"
-
-                ! $FAST && print -P "%F{green}FILE $file_name%f"
-
-                FILE_PROMPT_TEMPLATE="$(get_file_prompt)"
-                FILE_PROMPT="$(expand_template "$FILE_PROMPT_TEMPLATE")"
-                change_desc="$(call_ollama "$FILE_PROMPT")"
-            fi
-
-            if [[ -n "$change_desc" ]]; then
-                change_desc="$(echo "$change_desc" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
-                ! $FAST && print -P "%F{240}  -> $change_desc%f" && echo
-                ACCUMULATED_CHANGES+=$'<file name="'
-                ACCUMULATED_CHANGES+="$file_name"
-                ACCUMULATED_CHANGES+=$'" importance="'
-                ACCUMULATED_CHANGES+="$importance"
-                ACCUMULATED_CHANGES+=$'">\n'
-                ACCUMULATED_CHANGES+="$change_desc"
-                ACCUMULATED_CHANGES+=$'\n</file>\n'
-            else
-                ! $FAST && log_warn "no AI summary for $file_name"
-            fi
+        kept=()
+        for file_name in "${STAGED_FILES[@]}"; do
+            is_test_file "$file_name" || kept+=("$file_name")
         done
-
-        ! $FAST && log_generating "generating final commit message"
-
-        if $VERBOSE; then
-            FINAL_PROMPT_TEMPLATE="$(get_final_prompt_verbose)"
+        if (( ${#kept[@]} > 0 )); then
+            CHANGED_FILES=("${kept[@]}")
         else
-            FINAL_PROMPT_TEMPLATE="$(get_final_prompt_nonverbose)"
+            ! $FAST && log_warn "--no-test excluded all files, using all staged files"
         fi
+    fi
 
-        FINAL_PROMPT="$(expand_template "$FINAL_PROMPT_TEMPLATE")"
-        COMMIT_MSG="$(generate_commit_message_with_retry "$FINAL_PROMPT")"
-        if [[ -z "$COMMIT_MSG" ]]; then
-            log_warn "AI message generation did not pass quality checks"
-        fi
+    analyze_changes
+
+    if $ANALYSIS_OK; then
+        ! $FAST && log_generating "suggesting type and scope"
+        suggest_type_scope
     fi
 fi
 
-# === FALLBACK ===
-if [[ -z "$COMMIT_MSG" ]]; then
-    if $NO_AI; then
-        log_warn "AI disabled (--no-ai)"
+if $FAST && ! $ANALYSIS_OK; then
+    log_err "--fast needs a working model (${AI_STATUS}); run without --fast"
+    exit 1
+fi
+
+# === TYPE AND SCOPE ===
+if $FAST; then
+    TYPE="${SUGGESTED_TYPE:-chore}"
+    [[ -z "$SUGGESTED_TYPE" ]] && log_warn "no type suggestion, using chore"
+    SCOPE_CHOSEN="$SUGGESTED_SCOPE"
+else
+    ask_type
+    ask_scope
+fi
+
+SCOPE=""
+if [[ -n "$SCOPE_CHOSEN" ]]; then
+    SCOPE="(${SCOPE_CHOSEN})"
+fi
+
+# === FINAL MESSAGE ===
+COMMIT_MSG=""
+BASE_PROMPT=""
+
+if $ANALYSIS_OK; then
+    ! $FAST && log_generating "generating commit message"
+
+    if $VERBOSE; then
+        FINAL_PROMPT_TEMPLATE="$(get_final_prompt_verbose)"
     else
-        log_warn "AI generation failed"
+        FINAL_PROMPT_TEMPLATE="$(get_final_prompt_nonverbose)"
     fi
 
+    BASE_PROMPT="$(expand_template "$FINAL_PROMPT_TEMPLATE")"
+    COMMIT_MSG="$(generate_commit_message "$BASE_PROMPT")"
+fi
+
+if [[ -z "$COMMIT_MSG" ]]; then
     if $FAST; then
-        COMMIT_MSG="$(normalize_subject_line "${TYPE}${SCOPE}: update staged changes")"
-    else
-        read "description?Enter description: "
-        if [[ -z "$description" ]]; then
-            log_err "description cannot be empty"
-            exit 1
-        fi
-        COMMIT_MSG="$(normalize_subject_line "$description")"
+        log_err "AI could not produce a commit message; run without --fast"
+        exit 1
     fi
+
+    log_warn "no AI message available, enter one manually"
+    read "description?Description: " || exit 1
+    if [[ -z "$description" ]]; then
+        log_err "description cannot be empty"
+        exit 1
+    fi
+    COMMIT_MSG="$(normalize_subject_line "$description")"
 fi
 
 # === FAST MODE: COMMIT DIRECTLY ===
 if $FAST; then
-    git commit -m "$COMMIT_MSG"
-    if [[ $? -eq 0 ]]; then
+    if git commit -m "$COMMIT_MSG"; then
         log_ok "commit successful"
         exit 0
     fi
@@ -725,18 +963,17 @@ while true; do
     divider
     print -P "%F{green}%BProposed commit message:%b%f"
     echo
-    echo "$COMMIT_MSG"
+    printf '%s\n' "$COMMIT_MSG"
     echo
     divider
     echo
 
     print -P "%F{green}[c]%f commit   %F{cyan}[e]%f edit   %F{yellow}[r]%f regenerate   %F{red}[d]%f discard : "
-    read choice
+    read choice || exit 1
 
     case "$choice" in
         c|C)
-            git commit -m "$COMMIT_MSG"
-            if [[ $? -eq 0 ]]; then
+            if git commit -m "$COMMIT_MSG"; then
                 log_ok "commit successful"
                 exit 0
             fi
@@ -744,26 +981,25 @@ while true; do
             ;;
         e|E)
             TEMP_FILE="$(mktemp)"
-            echo "$COMMIT_MSG" > "$TEMP_FILE"
-            ${EDITOR:-vim} "$TEMP_FILE"
-            git commit -F "$TEMP_FILE"
-            commit_status=$?
-            rm -f "$TEMP_FILE"
-            if [[ $commit_status -eq 0 ]]; then
+            printf '%s\n' "$COMMIT_MSG" > "$TEMP_FILE"
+            ${=EDITOR:-vim} "$TEMP_FILE"
+            if git commit -F "$TEMP_FILE"; then
+                rm -f "$TEMP_FILE"
                 log_ok "commit successful"
                 exit 0
             fi
+            rm -f "$TEMP_FILE"
             log_err "commit failed"
             ;;
         r|R)
-            if [[ -z "$FINAL_PROMPT" ]]; then
-                log_warn "cannot regenerate: no final prompt available"
+            if [[ -z "$BASE_PROMPT" ]]; then
+                log_warn "cannot regenerate: no AI prompt available"
                 continue
             fi
 
             log_info "regenerating"
             echo
-            regenerated_msg="$(generate_commit_message_with_retry "$FINAL_PROMPT")"
+            regenerated_msg="$(generate_commit_message "$BASE_PROMPT")"
             if [[ -n "$regenerated_msg" ]]; then
                 COMMIT_MSG="$regenerated_msg"
             else

@@ -1,21 +1,21 @@
-You are a conventional commits expert.
+You write conventional commit subjects.
 
-Changed files and summaries (${FILE_COUNT} total):
+Staged changes (${FILE_COUNT} files):
 ${ACCUMULATED_CHANGES}
 
 Task:
-- Identify the most important and impactful change(s) above.
-- Files marked importance="minor" are dependency/lock/generated files: ignore them unless they are the only changes.
-- You do NOT need to mention every file, only what matters.
+- Find the single most important change above and name it concretely: what changed and where.
+- Files marked importance="minor" are dependency, lock or generated files: ignore them unless they are the only changes.
+- You do NOT need to mention every file.
 
 Constraints:
-- Commit type is fixed: ${TYPE}
-- Commit scope is fixed: ${SCOPE}
-- Output must start exactly with: ${TYPE}${SCOPE}:
-- Hard limit: ${SUBJECT_MAX_LENGTH} chars total. Prefer the shortest subject that stays specific.
-- Lowercase imperative mood
-- Specific, never generic words like "update" or "changes"
+- Use exactly this prefix: ${TYPE}${SCOPE}:
+- Subject: lowercase, imperative mood, no trailing period
+- Max ${SUBJECT_MAX_LENGTH} characters in total, as short as possible while staying specific
+- Never use vague words such as update, changes, misc, improve, various, stuff
+- Never name file paths or file names in the subject
+
+Good subject examples (after the prefix): "validate input length in the signup form", "cache user lookups for five minutes", "remove deprecated v1 export endpoint".
 
 Output only one line:
 ${TYPE}${SCOPE}: <subject>
-

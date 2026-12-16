@@ -20,13 +20,14 @@
 
 - **zsh** (macOS default, or install on Linux)
 - **git** (obviously 😉)
-- **[Ollama](https://ollama.ai/)** with `mistral` model
+- **[Ollama](https://ollama.ai/)** with a model. The script picks the first installed one of `qwen2.5-coder:7b`, `llama3.1:8b`, `mistral` (or set `SMART_COMMIT_MODEL`)
+- **timeout** (optional, recommended): macOS does not ship it. `brew install coreutils` gives you `gtimeout`, which the script uses to cap slow model calls
 
 ```bash
 # Install Ollama
 curl -fsSL https://ollama.ai/install.sh | sh
 
-# Pull mistral model
+# Pull a model (mistral is the tested default)
 ollama pull mistral
 ```
 
@@ -83,15 +84,26 @@ git sc                    # Interactive mode with AI
 sc                        # If using shell alias
 ```
 
+The interactive flow:
+
+1. The AI summarizes each staged file, then proposes a **type** and a **scope**.
+2. You confirm them: press **Enter** to accept the suggestion, type another type or number, or `-` for no scope.
+3. The commit message is generated and shown. Choose `[c]` commit, `[e]` edit, `[r]` regenerate, `[d]` discard.
+
+Type and scope suggestions are checked before use: a type is taken from the file paths when they are unambiguous (only tests, only docs, only CI, only lock files), and a scope that is not a short slug is dropped.
+
 ### Flags
 
 ```bash
-git sc --fast             # Auto-commit with AI (no confirmation)
-git sc --verbose          # AI with detailed explanation
+git sc --fast             # No prompts: AI picks type and scope, commits right away
+git sc --verbose          # Subject + body explaining what changed and why
 git sc --no-ai            # Manual commit (no AI)
-git sc --no-test          # Exclude test files from analysis
-git sc --config           # Show current configuration
+git sc --no-test          # Leave test files out of the analysis
+git sc --config           # Show resolved model, limits and prompt sources
+git sc --help             # Show usage
 ```
+
+Messages are short by default (subject only, max 72 characters). Use `--verbose` when the commit needs context in the body; the body is wrapped at 72 columns.
 
 ### Examples
 
@@ -136,27 +148,30 @@ $ git add .
 $ git sc --verbose
 
 📄 src/auth.service.ts
-  → Added JWT token validation middleware
+  → validate jwt expiry before issuing a session
 
 📄 src/user.controller.ts
-  → Updated user login endpoint with token support
+  → return a token on successful login
 
-🧠 Generating commit message...
+Type [feat]:            # Enter accepts the suggestion
+Scope [auth]:           # Enter accepts the suggestion
 
 ────────────────────────────────────────
 Proposed commit message:
 
-feat(auth): add JWT authentication
+feat(auth): issue jwt tokens on login
 
-Implemented token-based authentication using JWT. The middleware
-validates tokens on protected routes and handles expiration.
-This improves security and enables stateless sessions.
+Login now returns a signed token and the middleware rejects expired
+tokens on protected routes. Sessions can be stateless, so the
+server no longer has to store them.
 
 ────────────────────────────────────────
 
 [c] commit   [e] edit   [r] regenerate   [d] discard: c
 ✓ Commit successful!
 ```
+
+(The output above is illustrative. Actual wording depends on your diff and model.)
 
 ## ⚙️ Configuration
 
@@ -165,41 +180,57 @@ This improves security and enables stateless sessions.
 Create custom prompts in `~/.config/smart-commit/prompts/`:
 
 ```bash
-# View current configuration
+# View current configuration and which prompt files are in use
 git sc --config
 
-# Create custom prompts directory
+# Create the user prompt directory and copy the defaults you want to change
 mkdir -p ~/.config/smart-commit/prompts
+cp /path/to/smart-commit/prompts/file_prompt.txt ~/.config/smart-commit/prompts/
 
-# Edit file analysis prompt
+# Edit the copy
 vim ~/.config/smart-commit/prompts/file_prompt.txt
-
-# Edit final commit message prompt (non-verbose)
-vim ~/.config/smart-commit/prompts/final_prompt_nonverbose.txt
-
-# Edit final commit message prompt (verbose)
-vim ~/.config/smart-commit/prompts/final_prompt_verbose.txt
 ```
 
-The script loads prompts with this priority:
+Prompt files:
+
+| File                          | Used for                                              |
+| ----------------------------- | ----------------------------------------------------- |
+| `file_prompt.txt`             | one-sentence summary per changed file                 |
+| `type_prompt.txt`             | proposes commit type and scope                        |
+| `final_prompt_nonverbose.txt` | subject-only message                                  |
+| `final_prompt_verbose.txt`    | subject plus body                                     |
+
+The script loads each prompt with this priority:
 
 1. `~/.config/smart-commit/prompts/`
 2. `./prompts/` in this repository
 3. embedded defaults inside `smart-commit.sh`
 
-See local `prompts/` directory for examples.
+Copy only the files you change: a copied file overrides the defaults for good, so it will not pick up later improvements. The installer no longer copies prompts for this reason.
 
 ### Environment Variables
 
 You can customize behavior with environment variables in `~/.zshrc`:
 
 ```bash
-# Ollama model to use
+# Ollama model (default: first installed of qwen2.5-coder:7b, llama3.1:8b, mistral)
 export SMART_COMMIT_MODEL="mistral"
 
-# Timeout for AI generation (seconds)
-export SMART_COMMIT_TIMEOUT=60
+# Timeout per model call, in seconds (default 120)
+export SMART_COMMIT_TIMEOUT=120
+
+# Subject length limit (default 72, the usual git and GitHub display width)
+export SMART_COMMIT_SUBJECT_MAX_LENGTH=72
+
+# Body limit and wrap width for --verbose (defaults 500 and 72)
+export SMART_COMMIT_BODY_MAX_LENGTH=500
+export SMART_COMMIT_BODY_WRAP=72
+
+# Maximum diff characters sent per file (default 6000)
+export SMART_COMMIT_MAX_DIFF_CHARS=6000
 ```
+
+Shorter diffs make answers faster and more precise. Lower `SMART_COMMIT_MAX_DIFF_CHARS` if the model is slow.
 
 ## 🎯 Supported Commit Types
 
@@ -228,18 +259,28 @@ curl -fsSL https://ollama.ai/install.sh | sh
 ollama pull mistral
 ```
 
-### "AI generation failed"
+### "AI unavailable: model ... is not installed"
 
 ```bash
-# Check if Ollama is running
+# See what is installed, then pull the model you want
 ollama list
+ollama pull mistral
+```
 
-# Test if model is available
-ollama run mistral "Hello"
+### "AI unavailable: ollama server is not reachable"
 
-# Restart Ollama
+```bash
+# Start the server
 ollama serve
 ```
+
+### "--fast needs a working model"
+
+`--fast` commits without asking, so it refuses to run without the AI. Run `git sc` without `--fast`, or use `git sc --no-ai` for a manual message.
+
+### "AI could not produce a commit message"
+
+Run the script without `--fast` to enter the description yourself, or press `r` to regenerate.
 
 ### "Command not found: smart-commit"
 

@@ -1,16 +1,15 @@
-Analyze this git diff for a single file.
+Describe one file change from a git diff.
 
 File: ${FILE_NAME}
+Change: ${FILE_STATUS}
 <diff>
 ${FILE_DIFF}
 </diff>
 
 Task:
-- Return exactly ONE sentence describing the actual change.
+- Write exactly ONE sentence describing what the change does, concretely: name the function, feature, rule or value affected.
 - Max 140 characters.
-- Impersonal and factual.
-- Start with a lowercase verb in imperative mood.
-- Do not mention "diff", "file", tooling, or AI.
+- Impersonal and factual. Lowercase imperative mood, for example "validate token expiry before issuing a session".
+- Do not mention the diff, the file, tooling, or AI.
 
 Output only the sentence.
-
